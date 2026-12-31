@@ -226,7 +226,7 @@ final class AppModel: ObservableObject {
     }
 
     func unpair() {
-        if phase == .recording { cancelRecording(showToast: false) }
+        if phase == .recording { cancelRecording(withToast: false) }
         sentResetTask?.cancel()
         sentResetTask = nil
         PairingStore.clear()
@@ -397,7 +397,7 @@ final class AppModel: ObservableObject {
         let cancelled = translation.height < -cancelThreshold || inCancelZone
         inCancelZone = false
         if cancelled {
-            cancelRecording(showToast: true)
+            cancelRecording(withToast: true)
         } else {
             finishRecordingAndUpload()
         }
@@ -768,7 +768,7 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: url)
     }
 
-    private func cancelRecording(showToast: Bool) {
+    private func cancelRecording(withToast: Bool) {
         stopTimer()
         recorder?.stop()
         recorder = nil
@@ -780,7 +780,7 @@ final class AppModel: ObservableObject {
         elapsed = 0
         level = 0
         phase = .idle
-        if showToast { showToast("已取消") }
+        if withToast { showToast("已取消") }
         updateIdleTimer()
     }
 
@@ -828,7 +828,7 @@ final class AppModel: ObservableObject {
 
     private func handleInterruption() {
         if phase == .recording {
-            cancelRecording(showToast: false)
+            cancelRecording(withToast: false)
             showToast("录音被中断，请重说")
         }
     }
@@ -844,7 +844,7 @@ final class AppModel: ObservableObject {
 
     func appDidEnterBackground() {
         if phase == .recording {
-            cancelRecording(showToast: false)
+            cancelRecording(withToast: false)
             showToast("录音被中断，请重说")
         }
     }
