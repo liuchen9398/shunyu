@@ -1,0 +1,79 @@
+name: iOS M0 · Build unsigned IPA
+
+# 没有 Mac 时，用 GitHub 的 macOS runner（自带 Xcode）构建未签名 IPA。
+# 下载 IPA 后在 Windows 上用 Sideloadly + 免费 Apple ID 签名安装到 iPhone。
+# 详细步骤见 ios/无Mac构建IPA.md
+
+on:
+  push:
+    paths:
+      - "ios/ShunyuM0/**"
+      - ".github/workflows/ios-m0-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-m0-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios/ShunyuM0
+        run: xcodegen generate
+
+      - name: Build unsigned archive
+        working-directory: ios/ShunyuM0
+        run: |
+          xcodebuild \
+            -project ShunyuM0.xcodeproj \
+            -scheme ShunyuM0 \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/ShunyuM0.xcarchive" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            archive
+
+      - name: Package unsigned IPA
+        working-directory: ios/ShunyuM0
+        run: |
+          APP_PATH="build/ShunyuM0.xcarchive/Products/Applications/ShunyuM0.app"
+          test -d "$APP_PATH"
+          echo "Bundle ID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          echo "MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")"
+          rm -rf build/Payload build/ShunyuM0-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qry ShunyuM0-unsigned.ipa Payload)
+          ls -lh build/ShunyuM0-unsigned.ipa
+          shasum -a 256 build/ShunyuM0-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShunyuM0-unsigned-ipa
+          path: ios/ShunyuM0/build/ShunyuM0-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

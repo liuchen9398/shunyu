@@ -1,0 +1,49 @@
+[auth] wrong token -> 401 {'ok': False, 'error': 'bad_token', 'message': '配对 token 无效，请重新配对'}
+[health] 200 {'ok': True, 'version': '0.1.0-m0', 'model': 'sensevoice-small-int8', 'model_load_ms': 1352.0, 'paused': False, 'pc_name': 'DESKTOP-57JJIRK', 'max_seconds': 60, 'dry_run': True}
+
+[01_clean.wav] HTTP 200  timings={'audio_ms': 4717.8, 'asr_ms': 186.8, 'clean_ms': 5.89, 'total_ms': 193.1}
+   raw : 我觉得这个方案可以明天再确认一下。
+   text: 我觉得这个方案可以明天再确认一下。
+   chg : {}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175917_20fa', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[02_fillers.wav] HTTP 200  timings={'audio_ms': 6397.3, 'asr_ms': 276.8, 'clean_ms': 0.13, 'total_ms': 277.2}
+   raw : 嗯，我我我觉得这个方案可以，然后明天再确认一下。
+   text: 我觉得这个方案可以，明天再确认一下。
+   chg : {'fillers': 2, 'repeats': 1}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175917_272c', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[03_commands.wav] HTTP 200  timings={'audio_ms': 5943.2, 'asr_ms': 228.1, 'clean_ms': 0.12, 'total_ms': 228.4}
+   raw : 第一行换行，第二行新段落第三段。
+   text: 第一行
+第二行
+
+第三段。
+   chg : {'commands': 2}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175917_c4b3', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[04_numbers.wav] HTTP 200  timings={'audio_ms': 6896.9, 'asr_ms': 281.7, 'clean_ms': 0.12, 'total_ms': 282.1}
+   raw : 请把会议时间改到明天下午3点半，地点在302会议室。
+   text: 请把会议时间改到明天下午3点半，地点在302会议室。
+   chg : {}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175917_eec0', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[05_short.wav] HTTP 200  timings={'audio_ms': 1514.1, 'asr_ms': 79.2, 'clean_ms': 0.11, 'total_ms': 79.4}
+   raw : 你好哇。
+   text: 你好。
+   chg : {'fillers': 1}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175918_a3a5', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[06_mixed.wav] HTTP 200  timings={'audio_ms': 5247.7, 'asr_ms': 215.4, 'clean_ms': 0.12, 'total_ms': 215.8}
+   raw : 帮我打开checkGPT，然后搜索最新的react文档。
+   text: 帮我打开checkGPT，搜索最新的react文档。
+   chg : {'fillers': 1}
+   commit -> 200 {'ok': True, 'id': 'u_20261231_175918_0fc0', 'sent': True, 'inject': {'ok': True, 'method': 'dry_run'}}
+
+[auto_send] HTTP 200 sent=True inject={'ok': True, 'method': 'dry_run'} text=我觉得这个方案可以明天再确认一下。
+[invalid_audio] HTTP 422 {'ok': False, 'error': 'invalid_audio', 'message': '不是有效的 WAV 音频: file does not start with RIFF id'}
+[commit expired] HTTP 410 {'ok': False, 'error': 'expired', 'message': '待发送内容已过期或不存在'}
+
+RESULT: PASS
+D:\Claude project\shunyu\pc\scripts\smoke_test.py:6: SyntaxWarning: invalid escape sequence '\.'
+  pc\.venv\Scripts\python.exe pc\scripts\smoke_test.py

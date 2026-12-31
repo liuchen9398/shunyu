@@ -1,0 +1,59 @@
+[
+  {
+    "file": "01_clean.wav",
+    "dur_s": 4.72,
+    "asr_ms": 182.4,
+    "raw": "我觉得这个方案可以明天再确认一下。",
+    "light": "我觉得这个方案可以明天再确认一下。",
+    "changes": {}
+  },
+  {
+    "file": "02_fillers.wav",
+    "dur_s": 6.4,
+    "asr_ms": 248.0,
+    "raw": "嗯，我我我觉得这个方案可以，然后明天再确认一下。",
+    "light": "我觉得这个方案可以，明天再确认一下。",
+    "changes": {
+      "fillers": 2,
+      "repeats": 1
+    }
+  },
+  {
+    "file": "03_commands.wav",
+    "dur_s": 5.94,
+    "asr_ms": 234.2,
+    "raw": "第一行换行，第二行新段落第三段。",
+    "light": "第一行\n第二行\n\n第三段。",
+    "changes": {
+      "commands": 2
+    }
+  },
+  {
+    "file": "04_numbers.wav",
+    "dur_s": 6.9,
+    "asr_ms": 267.6,
+    "raw": "请把会议时间改到明天下午3点半，地点在302会议室。",
+    "light": "请把会议时间改到明天下午3点半，地点在302会议室。",
+    "changes": {}
+  },
+  {
+    "file": "05_short.wav",
+    "dur_s": 1.51,
+    "asr_ms": 72.5,
+    "raw": "你好哇。",
+    "light": "你好。",
+    "changes": {
+      "fillers": 1
+    }
+  },
+  {
+    "file": "06_mixed.wav",
+    "dur_s": 5.25,
+    "asr_ms": 201.5,
+    "raw": "帮我打开checkGPT，然后搜索最新的react文档。",
+    "light": "帮我打开checkGPT，搜索最新的react文档。",
+    "changes": {
+      "fillers": 1
+    }
+  }
+]

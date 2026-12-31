@@ -1,0 +1,31 @@
+# ---- 本地环境 / 大文件（不要进 Git）----
+pc/.venv/
+pc/models/
+pc/config.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 测试产物（WAV 可由 pc/scripts/make_tts_wav.ps1 重新生成；日志为本地运行记录）
+pc/samples/*.wav
+pc/samples/*.log
+pc/samples/asr_check_out.txt
+
+# ---- XcodeGen / Xcode 生成物 ----
+ios/ShunyuM0/ShunyuM0.xcodeproj/
+ios/ShunyuM0/ShunyuM0/Info.plist
+ios/ShunyuM0/build/
+ios/ShunyuM0/build-out/
+DerivedData/
+*.xcarchive
+*.xcresult
+*.ipa
+xcuserdata/
+
+# ---- 操作系统 / 编辑器 ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

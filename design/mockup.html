@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>瞬语 · 复古对讲机 UI 初版（iOS 16 水晶风格）</title>
+<style>
+  :root{--ivory:#f0e8d4;--muted:#a9a18d;--dim:#7d7869;--brass:#c69a5d;--brass-hi:#f1d5a2;--amber:#ff9b3d;--line:rgba(247,239,219,.14);}
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:#0b0f0d;color:var(--ivory);font-family:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;}
+  body{background:
+    radial-gradient(1200px 600px at 18% -10%, rgba(255,210,140,.06), transparent 60%),
+    radial-gradient(900px 500px at 90% 0%, rgba(99,213,154,.035), transparent 55%),
+    #0b0f0d;}
+  .wrap{max-width:1780px;margin:0 auto;padding:46px 40px 70px;}
+  .kicker{font-family:"Bahnschrift","Consolas",monospace;font-size:12px;letter-spacing:5px;color:var(--brass);}
+  h1{font-size:40px;font-weight:700;letter-spacing:8px;margin:14px 0 8px;line-height:1.1;}
+  h1 small{font-family:"Bahnschrift","Consolas",monospace;font-size:14px;font-weight:400;letter-spacing:4px;color:var(--brass-hi);margin-left:14px;}
+  .lead{font-size:14px;line-height:1.9;color:var(--muted);letter-spacing:.6px;max-width:980px;margin:0 0 6px;}
+  .meta{font-family:"Bahnschrift","Consolas",monospace;font-size:11px;letter-spacing:2px;color:var(--dim);margin-top:10px;}
+  .rule{height:1px;background:linear-gradient(90deg, rgba(198,154,93,.55), rgba(198,154,93,.08) 55%, transparent);margin:22px 0 6px;}
+
+  .phones{display:grid;grid-template-columns:repeat(5, 1fr);gap:26px;margin-top:30px;align-items:start;}
+  .phone-col{min-width:0;}
+  .phone{width:100%;max-width:318px;margin:0 auto;padding:11px;border-radius:46px;
+    background: linear-gradient(150deg,#3a3227,#14110d 30%,#0b0907 70%,#2e271d);
+    box-shadow: 0 30px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(0,0,0,.6);}
+  .phone-inner{width:296px;height:640px;border-radius:36px;overflow:hidden;position:relative;background:#000;margin:0 auto;}
+  .phone-inner iframe{width:390px;height:844px;border:0;transform:scale(.759);transform-origin:top left;display:block;}
+  .phone-cap{display:flex;gap:10px;margin:16px 4px 0;align-items:flex-start;}
+  .phone-cap .num{font-family:"Bahnschrift","Consolas",monospace;font-size:12px;letter-spacing:2px;color:var(--brass);border:1px solid rgba(198,154,93,.45);border-radius:4px;padding:3px 6px;margin-top:2px;flex:none;}
+  .cap-title{font-size:14px;font-weight:700;letter-spacing:1.6px;color:var(--ivory);}
+  .cap-desc{font-size:11.5px;line-height:1.75;color:var(--muted);margin-top:3px;letter-spacing:.3px;}
+
+  .grid2{display:grid;grid-template-columns:1.05fr 1fr;gap:26px;margin-top:54px;}
+  .panel{border:1px solid var(--line);border-radius:22px;padding:24px 26px;background:linear-gradient(160deg, rgba(250,243,226,.055), rgba(250,243,226,.015) 45%, rgba(0,0,0,.18));box-shadow:inset 0 1px 0 rgba(255,255,255,.10);}
+  .panel h2{font-size:17px;font-weight:700;letter-spacing:3px;margin:0 0 14px;color:var(--ivory);}
+  .panel h2 small{font-family:"Bahnschrift","Consolas",monospace;font-weight:400;font-size:10px;letter-spacing:2.6px;color:var(--brass);margin-left:8px;}
+  .panel p, .panel li{font-size:12.5px;line-height:1.95;color:var(--muted);letter-spacing:.3px;}
+  .panel ul{margin:0;padding-left:18px;}
+  .panel b{color:var(--ivory);font-weight:600;}
+  .tokens{display:grid;grid-template-columns:repeat(4, 1fr);gap:14px;}
+  .sw{border-radius:14px;overflow:hidden;border:1px solid var(--line);}
+  .sw .chip{height:62px;}
+  .sw .nm{padding:8px 10px 9px;background:rgba(0,0,0,.25);}
+  .sw .nm .cn{font-size:12px;font-weight:600;letter-spacing:1px;color:var(--ivory);}
+  .sw .nm .en{font-family:"Bahnschrift","Consolas",monospace;font-size:9.5px;letter-spacing:1.4px;color:var(--dim);margin-top:2px;}
+  .typo-row{display:flex;align-items:baseline;gap:14px;padding:9px 0;border-bottom:1px dashed rgba(247,239,219,.10);}
+  .typo-row:last-child{border-bottom:0;}
+  .typo-tag{font-family:"Bahnschrift","Consolas",monospace;font-size:9.5px;letter-spacing:1.8px;color:var(--brass);width:130px;flex:none;}
+  .t-cn-big{font-size:25px;font-weight:700;letter-spacing:6px;}
+  .t-cn-mid{font-size:16px;font-weight:600;letter-spacing:2px;}
+  .t-cn-body{font-size:13px;letter-spacing:.5px;color:var(--ivory);}
+  .t-tech{font-family:"Bahnschrift","Consolas",monospace;font-size:12px;letter-spacing:3px;color:var(--brass-hi);}
+  .t-muted{font-size:12px;color:var(--muted);}
+  .assets{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;}
+  .asset{border:1px solid var(--line);border-radius:16px;padding:12px;background:rgba(0,0,0,.22);}
+  .asset img{display:block;border-radius:8px;}
+  .asset .cap{font-family:"Bahnschrift","Consolas",monospace;font-size:9.5px;letter-spacing:1.5px;color:var(--dim);margin-top:8px;text-align:center;}
+  .iconshelf{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;}
+  .iconshelf .ic-box{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.22);}
+  .iconshelf .ic-box img{width:20px;height:20px;}
+  .notes li{margin-bottom:4px;}
+  .footer{margin-top:46px;display:flex;justify-content:space-between;font-family:"Bahnschrift","Consolas",monospace;font-size:10px;letter-spacing:2px;color:var(--dim);border-top:1px solid rgba(247,239,219,.08);padding-top:16px;}
+  @media (max-width:1500px){ .phones{grid-template-columns:repeat(3, 1fr);} .grid2{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kicker">SHUNYU · UI CONCEPT 01</div>
+  <h1>瞬语 · 复古对讲机界面<small>IOS 16 CRYSTAL / RETRO WALKIE-TALKIE</small></h1>
+  <p class="lead">把 iPhone 变成 Windows 电脑的对讲机式语音输入器。视觉上取 80/90 年代手持对讲机的机身语言——烤漆与拉丝金属、黄铜铭牌、扬声器格栅、琥珀 LED、旋钮与螺钉；材质层采用 iOS 16 的水晶玻璃：半透明磨砂卡片、顶部高光、内阴影与柔和圆角。克制配色、手作细节，避开霓虹渐变与“AI 模板感”。</p>
+  <div class="meta">390 × 844 @2x · 原生 iOS App（SwiftUI）· 2026-12-31 · v0.1</div>
+  <div class="rule"></div>
+
+  <div class="phones">
+    
+  <div class="phone-col">
+    <div class="phone"><div class="phone-inner"><iframe src="screens/01-idle.html" width="390" height="844" scrolling="no" frameborder="0"></iframe></div></div>
+    <div class="phone-cap"><span class="num">01</span><div><div class="cap-title">待机 · 已连接</div><div class="cap-desc">READY / 预览确认模式；PTT 水晶按键 + 黄铜包边 + 金属格栅。</div></div></div>
+  </div>
+  <div class="phone-col">
+    <div class="phone"><div class="phone-inner"><iframe src="screens/02-recording.html" width="390" height="844" scrolling="no" frameborder="0"></iframe></div></div>
+    <div class="phone-cap"><span class="num">02</span><div><div class="cap-title">按住说话</div><div class="cap-desc">TX 红灯亮起、电平条跳动；PTT 下压变为琥珀色；提示上滑取消。</div></div></div>
+  </div>
+  <div class="phone-col">
+    <div class="phone"><div class="phone-inner"><iframe src="screens/03-preview.html" width="390" height="844" scrolling="no" frameborder="0"></iframe></div></div>
+    <div class="phone-cap"><span class="num">03</span><div><div class="cap-title">预览确认（默认）</div><div class="cap-desc">松手上传后展示整理结果；“重说 / 发送”双键，确认后才上屏。</div></div></div>
+  </div>
+  <div class="phone-col">
+    <div class="phone"><div class="phone-inner"><iframe src="screens/04-sent.html" width="390" height="844" scrolling="no" frameborder="0"></iframe></div></div>
+    <div class="phone-cap"><span class="num">04</span><div><div class="cap-title">已发送</div><div class="cap-desc">SENT 绿灯与勾选确认；文字已进入电脑当前光标。</div></div></div>
+  </div>
+  <div class="phone-col">
+    <div class="phone"><div class="phone-inner"><iframe src="screens/05-settings.html" width="390" height="844" scrolling="no" frameborder="0"></iframe></div></div>
+    <div class="phone-cap"><span class="num">05</span><div><div class="cap-title">设置</div><div class="cap-desc">iOS 16 分组玻璃卡片 + 复古刻字；配对、模式、整理、常亮、历史。</div></div></div>
+  </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2>色彩 <small>COLOR TOKENS</small></h2>
+      <div class="tokens" style="grid-template-columns:repeat(4,1fr);">
+        <div class="sw"><div class="chip" style="background:#0f1512"></div><div class="nm"><div class="cn">炭黑</div><div class="en">#0F1512 · Carbon</div></div></div><div class="sw"><div class="chip" style="background:#1d2922"></div><div class="nm"><div class="cn">松墨绿</div><div class="en">#1D2922 · Pine</div></div></div><div class="sw"><div class="chip" style="background:#f0e8d4"></div><div class="nm"><div class="cn">象牙白</div><div class="en">#F0E8D4 · Ivory</div></div></div><div class="sw"><div class="chip" style="background:#c69a5d"></div><div class="nm"><div class="cn">黄铜</div><div class="en">#C69A5D · Brass</div></div></div><div class="sw"><div class="chip" style="background:#ff9b3d"></div><div class="nm"><div class="cn">琥珀</div><div class="en">#FF9B3D · Amber</div></div></div><div class="sw"><div class="chip" style="background:#63d59a"></div><div class="nm"><div class="cn">信号绿</div><div class="en">#63D59A · LED Green</div></div></div><div class="sw"><div class="chip" style="background:#ff5d50"></div><div class="nm"><div class="cn">发射红</div><div class="en">#FF5D50 · TX Red</div></div></div>
+      </div>
+      <h2 style="margin-top:26px;">字体与刻字 <small>TYPOGRAPHY</small></h2>
+      <div class="typo-row"><div class="typo-tag">中文标题 · 700</div><div class="t-cn-big">瞬语</div></div>
+      <div class="typo-row"><div class="typo-tag">界面标题 · 600</div><div class="t-cn-mid">按住说话</div></div>
+      <div class="typo-row"><div class="typo-tag">正文 · 400</div><div class="t-cn-body">我觉得这个方案可以，明天再确认一下。</div></div>
+      <div class="typo-row"><div class="typo-tag">工业刻字 · Bahnschrift</div><div class="t-tech">SHUNYU · SY-01 · PTT · CH 01</div></div>
+      <div class="typo-row"><div class="typo-tag">辅助说明</div><div class="t-muted">松手上滑取消 · 默认预览确认</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>材质与组件 <small>MATERIALS &amp; PARTS</small></h2>
+      <div class="assets">
+        <div class="asset"><img src="assets/app-icon.svg" width="112" height="112" style="border-radius:26px;"><div class="cap">APP ICON · 1024</div></div>
+        <div class="asset"><img src="assets/bg-metal.svg" width="84" height="182"><div class="cap">BG · BRUSHED METAL</div></div>
+        <div class="asset" style="display:flex;flex-direction:column;align-items:center;gap:0;background:linear-gradient(160deg,#1b2620,#101612);">
+          <img src="assets/ptt-idle.png" width="132" height="132"><div class="cap" style="margin-top:2px;">PTT · IDLE</div>
+        </div>
+        <div class="asset" style="display:flex;flex-direction:column;align-items:center;gap:0;background:linear-gradient(160deg,#1b2620,#101612);">
+          <img src="assets/ptt-pressed.png" width="132" height="132"><div class="cap" style="margin-top:2px;">PTT · PRESSED</div>
+        </div>
+      </div>
+      <div class="iconshelf">
+        <div class="ic-box"><img src="assets/icons/tune.svg" alt="tune"></div><div class="ic-box"><img src="assets/icons/history.svg" alt="history"></div><div class="ic-box"><img src="assets/icons/retry.svg" alt="retry"></div><div class="ic-box"><img src="assets/icons/send.svg" alt="send"></div><div class="ic-box"><img src="assets/icons/scan.svg" alt="scan"></div><div class="ic-box"><img src="assets/icons/chevron.svg" alt="chevron"></div><div class="ic-box"><img src="assets/icons/back.svg" alt="back"></div><div class="ic-box"><img src="assets/icons/check.svg" alt="check"></div><div class="ic-box"><img src="assets/icons/close.svg" alt="close"></div><div class="ic-box"><img src="assets/icons/monitor.svg" alt="monitor"></div><div class="ic-box"><img src="assets/icons/mic.svg" alt="mic"></div><div class="ic-box"><img src="assets/icons/wave.svg" alt="wave"></div>
+      </div>
+      <p style="margin:12px 0 0;font-size:11px;">图标：24 网格线性手绘 · 无 emoji / 无渐变描边 · 铜色与象牙白两套描边可换</p>
+    </div>
+  </div>
+
+  <div class="grid2" style="margin-top:26px;">
+    <div class="panel">
+      <h2>复古 × 水晶：怎么结合 <small>DESIGN RULES</small></h2>
+      <ul class="notes">
+        <li><b>复古在“结构与材质”：</b>扬声器格栅、黄铜包边与铭牌、螺钉、型号刻字 SY-01、TX 指示灯、机械 PTT 键、CH 01 频道标。</li>
+        <li><b>水晶在“卡片与按键表层”：</b>磨砂玻璃显示屏、顶部弧形高光、内阴影、圆角 22–28px、半透明叠加金属背景。</li>
+        <li><b>配色只做四组：</b>炭黑/松墨绿（底）、象牙白（文字与 PTT）、黄铜（刻字与包边）、琥珀（唯一强调色）；红/绿只用于状态。</li>
+        <li><b>信息层级：</b>显示屏 > PTT > 状态条 > 品牌刻字；中文界面，英文仅作工业刻字点缀（PTT / READY / TX / CH 01）。</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h2>刻意避开 <small>ANTI AI-SLOP CHECKLIST</small></h2>
+      <ul class="notes">
+        <li>不用蓝紫渐变、霓虹光晕、星光/粒子、emoji 图标、聊天气泡与机器人形象。</li>
+        <li>不用“玻璃拟态 + 大色块”的通用模板；玻璃只在显示屏与按键，范围克制。</li>
+        <li>不堆砌圆角胶囊；关键按钮只用黄铜/水晶两套材质，形状区分明确。</li>
+        <li>不使用发光文字；所有光源来自 LED 与琥珀状态的少量点缀。</li>
+        <li>后续主题：可替换为“军绿/卡其（野战电台）”“旧米白+木纹（家用 CB 机）”“铜黑（发烧对讲）”，组件结构不变。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>SHUNYU · RETRO WALKIE-TALKIE UI · CONCEPT 01</span>
+    <span>MOCKUP ONLY · 2026-12-31</span>
+  </div>
+</div>
+</body>
+</html>

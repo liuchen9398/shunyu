@@ -1,0 +1,26 @@
+﻿{
+  "ok": true,
+  "notepad_pid": 28168,
+  "cases": {
+    "clipboard": {
+      "inject": {
+        "ok": true,
+        "method": "clipboard",
+        "restored_clipboard": true
+      },
+      "expected": "记事本剪贴板注入：方案可以，明天确认。Hello 2026！",
+      "got": "记事本剪贴板注入：方案可以，明天确认。Hello 2026！",
+      "match": true,
+      "clipboard_restored": true
+    },
+    "direct": {
+      "inject": {
+        "ok": true,
+        "method": "direct"
+      },
+      "expected": "记事本直接注入：中文、English、数字 3.14、符号「」——done.",
+      "got": "记事本直接注入：中文、English、数字 3.14、符号「」——done.",
+      "match": true
+    }
+  }
+}

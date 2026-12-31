@@ -1,0 +1,24 @@
+﻿{
+  "clipboard": {
+    "inject": {
+      "ok": true,
+      "method": "clipboard",
+      "restored_clipboard": true
+    },
+    "expected": "测试剪贴板注入：方案可以，明天确认。Hello 123",
+    "got": "测试剪贴板注入：方案可以，明天确认。Hello 123",
+    "match": true,
+    "clipboard_restored": true,
+    "clipboard_after": "原剪贴板哨兵-keep-me-123"
+  },
+  "direct": {
+    "inject": {
+      "ok": true,
+      "method": "direct"
+    },
+    "expected": "直接注入：中文、English、数字 3.14，符号「」——完成。",
+    "got": "直接注入：中文、English、数字 3.14，符号「」——完成。",
+    "match": true,
+    "foreground": "瞬语 M0 · 注入测试窗口"
+  }
+}
