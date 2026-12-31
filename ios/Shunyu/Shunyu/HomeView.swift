@@ -1,0 +1,794 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TopBarView()
+            GrilleView(isRecording: model.phase == .recording)
+                .padding(.top, 6)
+            StatusLineView()
+                .padding(.top, 14)
+            DisplayCardView()
+                .padding(.top, 14)
+            ActionAreaView()
+                .padding(.top, 14)
+                .frame(height: 60, alignment: .center)
+            Spacer(minLength: 0)
+            PTTZoneView()
+            Text(model.pttCaption)
+                .font(.cn(12.5, .medium))
+                .tracking(0.8)
+                .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+        }
+        .padding(.horizontal, 24)
+    }
+}
+
+// MARK: - 顶栏
+
+struct TopBarView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ScrewView()
+            Text("瞬语")
+                .font(.cn(21, .bold))
+                .tracking(4)
+                .foregroundStyle(Palette.ivory)
+            Text("SHUNYU")
+                .font(.tech(9.5, .semibold))
+                .tracking(3)
+                .foregroundStyle(Palette.brass)
+            Text("SY-01")
+                .font(.tech(8.5, .semibold))
+                .tracking(1.4)
+                .foregroundStyle(Palette.brassHi)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.18)))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Palette.brass.opacity(0.55), lineWidth: 1))
+            Spacer(minLength: 4)
+            Button {
+                model.showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Palette.ivory)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle().fill(
+                            LinearGradient(
+                                colors: [Color(hex: 0xfaf3e2).opacity(0.15), Color(hex: 0xfaf3e2).opacity(0.04), Color.black.opacity(0.16)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(Circle().stroke(Palette.line, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.30), radius: 8, x: 0, y: 6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+        }
+        .frame(height: 48)
+    }
+}
+
+struct ScrewView: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color(hex: 0xecd9b8), Color(hex: 0xa2855a), Color(hex: 0x4c3a21)],
+                        center: UnitPoint(x: 0.35, y: 0.3),
+                        startRadius: 0.5,
+                        endRadius: 5.5
+                    )
+                )
+            Rectangle()
+                .fill(Color(hex: 0x23180a).opacity(0.75))
+                .frame(width: 6.5, height: 1)
+                .rotationEffect(.degrees(-28))
+        }
+        .frame(width: 9, height: 9)
+        .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 0.6))
+    }
+}
+
+// MARK: - 扬声器格栅
+
+struct GrilleView: View {
+    let isRecording: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(hex: 0x8f7e64), Color(hex: 0x4c4639), Color(hex: 0x2c2a24), Color(hex: 0x5b5446), Color(hex: 0x3c382f)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color(hex: 0x1a211c))
+                .overlay(
+                    GrilleMesh()
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                )
+                .overlay(
+                    LinearGradient(colors: [Color.white.opacity(0.10), Color.clear, Color.black.opacity(0.40)], startPoint: .top, endPoint: .bottom)
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.black.opacity(0.58), lineWidth: 1)
+                )
+                .padding(6)
+
+            txBadge
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(20)
+            brandPlate
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 15)
+            rivets
+        }
+        .frame(height: 152)
+        .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 10)
+    }
+
+    private var txBadge: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(isRecording ? Palette.red : Color(hex: 0x3a1d1a))
+                .frame(width: 6, height: 6)
+                .shadow(color: isRecording ? Palette.red.opacity(0.85) : Color.clear, radius: 4)
+            Text("TX")
+                .font(.tech(8, .semibold))
+                .tracking(1.6)
+                .foregroundStyle(isRecording ? Palette.ivory : Palette.muted)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 4).fill(Color(hex: 0x080b09).opacity(0.74)))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.10), lineWidth: 1))
+    }
+
+    private var brandPlate: some View {
+        HStack(spacing: 6) {
+            Circle().fill(Palette.ink.opacity(0.55)).frame(width: 3, height: 3)
+            Text("SHUNYU")
+                .font(.tech(9, .bold))
+                .tracking(2.6)
+                .foregroundStyle(Palette.ink)
+            Circle().fill(Palette.ink.opacity(0.55)).frame(width: 3, height: 3)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0xdab98a), Color(hex: 0xab8652), Color(hex: 0x8d6c40)], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 2)
+    }
+
+    private var rivets: some View {
+        VStack {
+            HStack {
+                RivetView()
+                Spacer()
+                RivetView()
+            }
+            Spacer()
+            HStack {
+                RivetView()
+                Spacer()
+                RivetView()
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+}
+
+struct RivetView: View {
+    var body: some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    colors: [Color(hex: 0xf0ddbd), Color(hex: 0x9a7d52), Color(hex: 0x4a3820)],
+                    center: UnitPoint(x: 0.35, y: 0.3),
+                    startRadius: 0.3,
+                    endRadius: 2.6
+                )
+            )
+            .frame(width: 4.5, height: 4.5)
+            .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 0.5))
+    }
+}
+
+struct GrilleMesh: View {
+    var body: some View {
+        Canvas { context, size in
+            let spacing: CGFloat = 9
+            let r: CGFloat = 2.05
+            var y: CGFloat = 5
+            while y < size.height {
+                var x: CGFloat = 5
+                while x < size.width {
+                    let hole = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: hole), with: .color(Color(hex: 0x050806).opacity(0.94)))
+                    let rim = CGRect(x: x - r + 0.7, y: y - r + 0.7, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: rim), with: .color(Color.white.opacity(0.045)))
+                    x += spacing
+                }
+                y += spacing
+            }
+        }
+        .background(Color(hex: 0x202822))
+    }
+}
+
+// MARK: - 状态行
+
+struct StatusLineView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.checkHealth()
+            } label: {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: statusColor.opacity(model.connected ? 0.6 : 0.0), radius: 4)
+                    Text(model.connectionText)
+                        .font(.cn(12, .medium))
+                        .tracking(0.3)
+                        .foregroundStyle(Palette.ivorySoft)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 6)
+            rightBadge
+        }
+        .frame(height: 22)
+    }
+
+    private var statusColor: Color {
+        if model.connecting { return Palette.yellow }
+        if model.connected { return Palette.green }
+        return Color(hex: 0x3b4a41)
+    }
+
+    @ViewBuilder
+    private var rightBadge: some View {
+        switch model.phase {
+        case .recording:
+            HStack(spacing: 10) {
+                ChipView(text: "TX", color: Palette.ivory)
+                Text(Self.format(model.elapsed))
+                    .font(.tech(12.5, .semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(Palette.red)
+                    .frame(width: 44, alignment: .trailing)
+            }
+        case .processing:
+            HStack(spacing: 10) {
+                ChipView(text: "CH 01")
+                PillView(text: "处理中", color: Palette.amberHi, border: Palette.amber.opacity(0.45), background: Palette.amber.opacity(0.10))
+            }
+        case .preview:
+            HStack(spacing: 10) {
+                ChipView(text: "CH 01")
+                PillView(text: "待确认", color: Palette.amberHi, border: Palette.amber.opacity(0.45), background: Palette.amber.opacity(0.10))
+            }
+        case .sent:
+            HStack(spacing: 10) {
+                ChipView(text: "CH 01")
+                PillView(text: "已上屏", color: Palette.green, border: Palette.green.opacity(0.42), background: Palette.green.opacity(0.10))
+            }
+        case .error:
+            HStack(spacing: 10) {
+                ChipView(text: "CH 01")
+                PillView(text: model.isTokenError ? "需重新配对" : "出错了", color: Palette.red, border: Palette.red.opacity(0.45), background: Palette.red.opacity(0.10))
+            }
+        case .idle:
+            HStack(spacing: 10) {
+                ChipView(text: "CH 01")
+                Text("00:00")
+                    .font(.tech(12, .medium))
+                    .tracking(1.2)
+                    .foregroundStyle(Palette.muted)
+                    .frame(width: 44, alignment: .trailing)
+            }
+        }
+    }
+
+    static func format(_ t: TimeInterval) -> String {
+        let sec = max(0, Int(t))
+        return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+}
+
+// MARK: - 显示屏
+
+struct DisplayCardView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        GlassCard(cornerRadius: 28) {
+            ZStack(alignment: .topLeading) {
+                Ellipse()
+                    .fill(LinearGradient(colors: [Color.white.opacity(0.13), Color.clear], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 250, height: 62)
+                    .offset(x: 26, y: -32)
+                    .allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(tagDot)
+                                .frame(width: 6, height: 6)
+                                .shadow(color: tagDot.opacity(0.65), radius: 3)
+                            Text(tagText)
+                                .font(.tech(9.5, .semibold))
+                                .tracking(2.2)
+                                .foregroundStyle(tagColor)
+                        }
+                        Spacer(minLength: 8)
+                        Text(model.metaText)
+                            .font(.cn(10.5, .medium))
+                            .tracking(1)
+                            .foregroundStyle(Palette.muted)
+                            .lineLimit(1)
+                    }
+                    .frame(height: 16)
+                    bodyContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.top, 15)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
+            }
+            .frame(height: 170)
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        }
+        .frame(height: 170)
+    }
+
+    private var tagText: String {
+        switch model.phase {
+        case .idle: return "READY"
+        case .recording: return "REC"
+        case .processing: return "PROCESSING"
+        case .preview: return "PREVIEW"
+        case .sent: return "SENT"
+        case .error: return "ERROR"
+        }
+    }
+
+    private var tagDot: Color {
+        switch model.phase {
+        case .recording, .error: return Palette.red
+        case .sent: return Palette.green
+        case .processing, .preview: return Palette.amber
+        case .idle: return Palette.amber
+        }
+    }
+
+    private var tagColor: Color {
+        switch model.phase {
+        case .recording, .error: return Palette.red
+        default: return Palette.brassHi
+        }
+    }
+
+    @ViewBuilder
+    private var bodyContent: some View {
+        switch model.phase {
+        case .idle:
+            VStack(spacing: 9) {
+                Text("待命中")
+                    .font(.cn(31, .bold))
+                    .tracking(7)
+                    .foregroundStyle(Palette.ivory)
+                    .offset(x: 3.5)
+                Text("按住下方按键说话 · 松手上滑取消")
+                    .font(.cn(11.5, .medium))
+                    .tracking(1.2)
+                    .foregroundStyle(Palette.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .recording:
+            VStack(spacing: 0) {
+                Text(model.inCancelZone ? "松开取消" : "正在聆听…")
+                    .font(.cn(23, .semibold))
+                    .tracking(3)
+                    .foregroundStyle(model.inCancelZone ? Palette.amberHi : Palette.ivory)
+                LevelBarsView(level: model.level, active: !model.inCancelZone)
+                    .frame(height: 24)
+                    .padding(.top, 11)
+                    .padding(.bottom, 7)
+                Text(model.inCancelZone ? "松手不发送 · 上滑回可继续" : "松手结束 · 上滑取消")
+                    .font(.cn(11.5, .medium))
+                    .tracking(1)
+                    .foregroundStyle(model.inCancelZone ? Palette.amber : Palette.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .processing:
+            VStack(spacing: 10) {
+                Text("正在识别…")
+                    .font(.cn(23, .semibold))
+                    .tracking(3)
+                    .foregroundStyle(Palette.ivory)
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(Palette.amber)
+                        .scaleEffect(0.75)
+                    Text("上传与整理中，请稍候")
+                        .font(.cn(11.5, .medium))
+                        .tracking(0.8)
+                        .foregroundStyle(Palette.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .preview:
+            VStack(alignment: .leading, spacing: 5) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    Text(model.currentText)
+                        .font(.cn(20, .semibold))
+                        .tracking(0.5)
+                        .lineSpacing(8)
+                        .foregroundStyle(Palette.ivory)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if let message = model.errorMessage, !message.isEmpty {
+                    Text(message)
+                        .font(.cn(11, .medium))
+                        .foregroundStyle(Palette.amberHi)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 10)
+
+        case .sent:
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(Palette.green)
+                    Text("已发送到电脑")
+                        .font(.cn(22, .bold))
+                        .tracking(2)
+                        .foregroundStyle(Palette.ivory)
+                }
+                Text(model.currentText.replacingOccurrences(of: "\n", with: " "))
+                    .font(.cn(12.5, .regular))
+                    .lineSpacing(3)
+                    .foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, 6)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .error:
+            VStack(spacing: 6) {
+                Text(model.errorMessage ?? "出错了")
+                    .font(.cn(17, .semibold))
+                    .lineSpacing(3)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Palette.ivory)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.8)
+                Text(model.isTokenError ? "请重新扫描电脑端二维码" : "可点下方按钮重试，或按住 PTT 重说")
+                    .font(.cn(11.5, .medium))
+                    .tracking(0.5)
+                    .foregroundStyle(Palette.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, 6)
+        }
+    }
+}
+
+struct LevelBarsView: View {
+    let level: Float
+    let active: Bool
+    private let pattern: [CGFloat] = [0.35, 0.55, 0.82, 0.45, 0.95, 0.7, 0.4, 0.88, 0.6, 0.92, 0.52, 0.36]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 4) {
+            ForEach(0..<pattern.count, id: \.self) { index in
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: active
+                                ? [Palette.amberHi, Palette.amber]
+                                : [Palette.dim.opacity(0.6), Palette.dim.opacity(0.35)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 4, height: barHeight(index))
+            }
+        }
+        .frame(height: 24)
+        .animation(.easeOut(duration: 0.08), value: level)
+    }
+
+    private func barHeight(_ index: Int) -> CGFloat {
+        let base = pattern[index]
+        let lv = CGFloat(max(0.08, min(1, level)))
+        let h = 5 + (base * 0.55 + lv * base * 0.45) * 19
+        return max(5, min(24, h))
+    }
+}
+
+// MARK: - 操作区（模式切换 / 预览 / 错误）
+
+struct ActionAreaView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .idle:
+                if model.isPressing {
+                    Color.clear.frame(height: 46)
+                } else {
+                    ModeSelectorView()
+                }
+            case .preview:
+                PreviewActionsView()
+            case .error:
+                ErrorActionsView()
+            default:
+                Color.clear.frame(height: 46)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct ModeSelectorView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(title: "预览确认", selected: !model.sendDirect) {
+                if model.sendDirect { model.toggleSendDirect() }
+            }
+            segment(title: "直发", selected: model.sendDirect) {
+                if !model.sendDirect { model.toggleSendDirect() }
+            }
+        }
+        .padding(4)
+        .frame(width: 236, height: 46)
+        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.black.opacity(0.28)))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+    }
+
+    private func segment(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if selected {
+                    Circle()
+                        .fill(Palette.amber)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: Palette.amber.opacity(0.7), radius: 3)
+                }
+                Text(title)
+                    .font(.cn(13.5, selected ? .bold : .medium))
+                    .tracking(0.5)
+                    .foregroundStyle(selected ? Palette.ink : Palette.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        selected
+                            ? AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xfbf6e9), Color(hex: 0xe6d8bd)], startPoint: .top, endPoint: .bottom))
+                            : AnyShapeStyle(Color.clear)
+                    )
+            )
+            .shadow(color: selected ? Color.black.opacity(0.35) : Color.clear, radius: 4, x: 0, y: 3)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct GhostActionLabel: View {
+    let title: String
+    let icon: String
+    var width: CGFloat? = nil
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold))
+            Text(title).font(.cn(15, .semibold)).tracking(1)
+        }
+        .foregroundStyle(Palette.ivory)
+        .frame(width: width)
+        .frame(height: 46)
+        .frame(maxWidth: width == nil ? .infinity : nil)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
+    }
+}
+
+struct PrimaryActionLabel: View {
+    let title: String
+    let icon: String
+    var loading: Bool = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if loading {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(Palette.ink)
+                    .scaleEffect(0.75)
+            } else {
+                Image(systemName: icon).font(.system(size: 14, weight: .bold))
+            }
+            Text(title).font(.cn(16, .bold)).tracking(1.5)
+        }
+        .foregroundStyle(Palette.ink)
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0xffb45a), Color(hex: 0xff9b3d)], startPoint: .top, endPoint: .bottom))
+                .shadow(color: Palette.amber.opacity(0.25), radius: 8, x: 0, y: 4)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.35), lineWidth: 0.8))
+    }
+}
+
+struct PreviewActionsView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.discardPreview()
+            } label: {
+                GhostActionLabel(title: "重说", icon: "arrow.counterclockwise", width: 128)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isCommitting)
+
+            Button {
+                model.commitPending()
+            } label: {
+                PrimaryActionLabel(title: model.isCommitting ? "发送中…" : "发送", icon: "arrow.right.to.line", loading: model.isCommitting)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isCommitting)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct ErrorActionsView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Group {
+            if model.isTokenError {
+                Button {
+                    model.showPairing = true
+                } label: {
+                    PrimaryActionLabel(title: "重新扫码配对", icon: "qrcode.viewfinder")
+                }
+                .buttonStyle(.plain)
+            } else if model.canRetry {
+                HStack(spacing: 10) {
+                    Button {
+                        model.dismissError()
+                    } label: {
+                        GhostActionLabel(title: "重说", icon: "arrow.counterclockwise", width: 128)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        model.retryLastAction()
+                    } label: {
+                        PrimaryActionLabel(title: "重试", icon: "arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Button {
+                    model.dismissError()
+                } label: {
+                    GhostActionLabel(title: "重说", icon: "arrow.counterclockwise")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - PTT 区
+
+struct PTTZoneView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            HStack {
+                SideButtonView(title: "记录", icon: "clock") {
+                    model.showHistory = true
+                }
+                .disabled(model.phase == .recording || model.phase == .processing)
+                Spacer()
+                SideButtonView(title: "设置", icon: "slider.horizontal.3") {
+                    model.showSettings = true
+                }
+                .disabled(model.isPressing)
+            }
+            .padding(.horizontal, 22)
+            PTTButtonView()
+        }
+        .frame(height: 232)
+    }
+}
+
+struct SideButtonView: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Palette.ivory)
+                    .frame(width: 54, height: 54)
+                    .background(
+                        Circle().fill(
+                            LinearGradient(
+                                colors: [Color(hex: 0xfaf3e2).opacity(0.13), Color(hex: 0xfaf3e2).opacity(0.03), Color.black.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(Circle().stroke(Palette.line, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 6)
+                Text(title)
+                    .font(.cn(11, .medium))
+                    .tracking(1)
+                    .foregroundStyle(Palette.muted)
+            }
+        }
+        .buttonStyle(.plain)
+        .offset(y: 9)
+    }
+}

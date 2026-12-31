@@ -1,0 +1,158 @@
+import Combine
+import SwiftUI
+
+@main
+struct ShunyuApp: App {
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+        }
+    }
+}
+
+struct RootView: View {
+    @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        ZStack {
+            MetalBackground()
+            if model.pairing == nil {
+                PairingView(mode: .initial)
+            } else if model.showHistory {
+                HistoryView()
+            } else if model.showSettings {
+                SettingsView()
+            } else {
+                HomeView()
+            }
+            if model.showPairing && model.pairing != nil {
+                PairingView(mode: .reScan)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(10)
+            }
+            ToastOverlay()
+                .zIndex(20)
+        }
+        .environmentObject(model)
+        .preferredColorScheme(.dark)
+        .task { model.bootstrap() }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                model.appDidBecomeActive()
+            } else if newPhase == .background {
+                model.appDidEnterBackground()
+            }
+        }
+        .onReceive(Timer.publish(every: 12, on: .main, in: .common).autoconnect()) { _ in
+            model.periodicReconnect()
+        }
+    }
+}
+
+struct MetalBackground: View {
+    var body: some View {
+        GeometryReader { geo in
+            Image("bg-metal")
+                .resizable()
+                .scaledToFill()
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+        }
+        .ignoresSafeArea()
+        .background(Palette.carbon)
+    }
+}
+
+struct ToastOverlay: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if !model.toast.isEmpty {
+                Text(model.toast)
+                    .font(.cn(12.5, .medium))
+                    .foregroundStyle(Palette.ivory)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color(hex: 0x0b100e).opacity(0.94)))
+                    .overlay(Capsule().stroke(Palette.brass.opacity(0.42), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 74)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.toast)
+        .allowsHitTesting(false)
+    }
+}
+
+struct GlassCard<Content: View>: View {
+    var cornerRadius: CGFloat = 28
+    private let content: () -> Content
+
+    init(cornerRadius: CGFloat = 28, @ViewBuilder content: @escaping () -> Content) {
+        self.cornerRadius = cornerRadius
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(hex: 0xfaf3e2).opacity(0.16),
+                                Color(hex: 0xfaf3e2).opacity(0.055),
+                                Color(hex: 0x050806).opacity(0.20),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color(hex: 0xfaf3e2).opacity(0.20), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.36), radius: 12, x: 0, y: 10)
+    }
+}
+
+struct ChipView: View {
+    let text: String
+    var color: Color = Palette.brassHi
+
+    var body: some View {
+        Text(text)
+            .font(.tech(10, .semibold))
+            .tracking(1.6)
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.20)))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Palette.brass.opacity(0.42), lineWidth: 1))
+    }
+}
+
+struct PillView: View {
+    let text: String
+    var color: Color
+    var border: Color
+    var background: Color
+
+    var body: some View {
+        Text(text)
+            .font(.cn(11, .medium))
+            .tracking(1)
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(background))
+            .overlay(Capsule().stroke(border, lineWidth: 1))
+    }
+}

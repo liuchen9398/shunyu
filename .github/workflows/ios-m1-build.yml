@@ -1,0 +1,80 @@
+name: iOS M1 · Build unsigned IPA
+
+# 无 Mac 构建：GitHub macOS runner 出未签名 IPA（ios/Shunyu，M1 正式界面）。
+# 下载后用 Sideloadly + 免费 Apple ID 重签安装到 iPhone。步骤见 ios/无Mac构建IPA.md
+
+on:
+  push:
+    paths:
+      - "ios/Shunyu/**"
+      - ".github/workflows/ios-m1-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-m1-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios/Shunyu
+        run: xcodegen generate
+
+      - name: Build unsigned archive
+        working-directory: ios/Shunyu
+        run: |
+          xcodebuild \
+            -project Shunyu.xcodeproj \
+            -scheme Shunyu \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/Shunyu.xcarchive" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            archive
+
+      - name: Package unsigned IPA
+        working-directory: ios/Shunyu
+        run: |
+          APP_PATH="build/Shunyu.xcarchive/Products/Applications/Shunyu.app"
+          test -d "$APP_PATH"
+          echo "Bundle ID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          echo "Display name: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_PATH/Info.plist")"
+          echo "Version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")"
+          echo "MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")"
+          rm -rf build/Payload build/Shunyu-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qry Shunyu-unsigned.ipa Payload)
+          ls -lh build/Shunyu-unsigned.ipa
+          shasum -a 256 build/Shunyu-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Shunyu-unsigned-ipa
+          path: ios/Shunyu/build/Shunyu-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

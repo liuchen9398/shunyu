@@ -1,0 +1,851 @@
+import AVFoundation
+import Combine
+import Foundation
+import UIKit
+
+@MainActor
+final class AppModel: ObservableObject {
+    // MARK: - 配对与连接
+    @Published var pairing: PairConfig?
+    @Published var connected = false
+    @Published var connecting = false
+    @Published var pcName = "电脑"
+    @Published var showSettings = false
+    @Published var showHistory = false
+    @Published var showPairing = false
+
+    // MARK: - 状态机
+    @Published var phase: Phase = .idle
+    @Published var isPressing = false
+    @Published var inCancelZone = false
+    @Published var elapsed: TimeInterval = 0
+    @Published var level: Float = 0
+    @Published var currentText = ""
+    @Published var resultMode = "light"
+    @Published var isCommitting = false
+    @Published var errorMessage: String?
+    @Published var errorKind: ErrorKind = .none
+    @Published var toast = ""
+
+    // MARK: - 设置（写入 UserDefaults）
+    @Published var sendDirect: Bool {
+        didSet { defaults.set(sendDirect, forKey: Keys.sendDirect) }
+    }
+    @Published var cleanMode: String {
+        didSet { defaults.set(cleanMode, forKey: Keys.cleanMode) }
+    }
+    @Published var keepScreenOn: Bool {
+        didSet {
+            defaults.set(keepScreenOn, forKey: Keys.keepScreenOn)
+            updateIdleTimer()
+        }
+    }
+    @Published var hapticsEnabled: Bool {
+        didSet { defaults.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }
+    }
+    @Published var keepHistory: Bool {
+        didSet {
+            defaults.set(keepHistory, forKey: Keys.keepHistory)
+            if !keepHistory {
+                history = []
+                persistHistory()
+            } else {
+                persistHistory()
+            }
+        }
+    }
+
+    // MARK: - 历史
+    @Published var history: [HistoryItem] = []
+
+    // MARK: - 私有
+    let deviceId: String
+    private let defaults = UserDefaults.standard
+    private var recorder: AVAudioRecorder?
+    private var recordingURL: URL?
+    private var timer: Timer?
+    private var recordingStart = Date()
+    private var pendingId: String?
+    private var resultUid: String?
+    private var errorRetry: RetryAction = .none
+    private var pressToken = 0
+    private var toastTask: Task<Void, Never>?
+    private var sentResetTask: Task<Void, Never>?
+    private var interruptionObserver: NSObjectProtocol?
+    private let cancelThreshold: CGFloat = 70
+
+    private enum Keys {
+        static let sendDirect = "sendDirect"
+        static let cleanMode = "cleanMode"
+        static let keepScreenOn = "keepScreenOn"
+        static let hapticsEnabled = "hapticsEnabled"
+        static let keepHistory = "keepHistory"
+        static let history = "history"
+        static let deviceId = "deviceId"
+    }
+
+    private enum HapticKind {
+        case light, medium, rigid, success, error, warning
+    }
+
+    // MARK: - 初始化
+
+    init() {
+        let d = UserDefaults.standard
+        let loaded = PairingStore.load()
+        self.pairing = loaded
+        self.pcName = loaded?.name ?? "电脑"
+        if let saved = d.string(forKey: Keys.deviceId) {
+            self.deviceId = saved
+        } else {
+            let newId = UUID().uuidString
+            d.set(newId, forKey: Keys.deviceId)
+            self.deviceId = newId
+        }
+        self.sendDirect = d.bool(forKey: Keys.sendDirect)
+        self.cleanMode = d.string(forKey: Keys.cleanMode) ?? "light"
+        self.keepScreenOn = d.object(forKey: Keys.keepScreenOn) as? Bool ?? true
+        self.hapticsEnabled = d.object(forKey: Keys.hapticsEnabled) as? Bool ?? true
+        self.keepHistory = d.object(forKey: Keys.keepHistory) as? Bool ?? true
+        if self.keepHistory, let data = d.data(forKey: Keys.history),
+           let items = try? JSONDecoder().decode([HistoryItem].self, from: data) {
+            self.history = Array(items.prefix(20))
+        }
+        self.interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw),
+                  type == .began else { return }
+            Task { @MainActor [weak self] in
+                self?.handleInterruption()
+            }
+        }
+    }
+
+    // MARK: - 计算属性
+
+    var addressText: String { pairing?.addressText ?? "" }
+    var modeLabel: String { cleanMode == "raw" ? "原样" : "轻整理" }
+    var resultModeLabel: String { resultMode == "raw" ? "原样" : "轻整理" }
+    var isTokenError: Bool { errorKind == .token }
+
+    var canRetry: Bool {
+        switch errorRetry {
+        case .none: return false
+        case .upload, .commit, .health: return true
+        }
+    }
+
+    var connectionText: String {
+        if connecting { return "连接中…" }
+        if connected { return "已连接 · \(pcName)" }
+        return "未连接 · 点此重试"
+    }
+
+    var metaText: String {
+        switch phase {
+        case .preview, .sent:
+            return "\(resultModeLabel) · \(currentText.count) 字"
+        case .error:
+            return isTokenError ? "配对失效" : "出错了"
+        default:
+            return "\(modeLabel) · 中文"
+        }
+    }
+
+    var pttCaption: String {
+        switch phase {
+        case .idle: return sendDirect ? "松手上滑取消 · 直发模式" : "松手上滑取消 · 默认预览确认"
+        case .recording: return inCancelZone ? "松开取消（不发送）" : "松手结束 · 上滑取消"
+        case .processing: return "正在上传识别…"
+        case .preview: return "按住重新说话"
+        case .sent: return "已输入到当前光标"
+        case .error: return "按住重新说话"
+        }
+    }
+
+    // MARK: - 配对与连接
+
+    private func makeClient() -> APIClient? {
+        guard let cfg = pairing else { return nil }
+        return APIClient(config: cfg, deviceId: deviceId)
+    }
+
+    func bootstrap() {
+        updateIdleTimer()
+        if pairing != nil { checkHealth() }
+    }
+
+    func checkHealth() {
+        Task { _ = await refreshHealth(announceFailure: false) }
+    }
+
+    @discardableResult
+    private func refreshHealth(announceFailure: Bool = false) async -> Bool {
+        guard let cfg = pairing, let client = makeClient() else {
+            connected = false
+            return false
+        }
+        if connecting { return connected }
+        connecting = true
+        defer { connecting = false }
+        do {
+            let info = try await client.health()
+            connected = true
+            if let name = info.pc_name, !name.isEmpty {
+                pcName = name
+            } else {
+                pcName = cfg.name
+            }
+            return true
+        } catch {
+            connected = false
+            if announceFailure { showToast("已保存配对，但暂时连不上电脑") }
+            return false
+        }
+    }
+
+    func periodicReconnect() {
+        guard pairing != nil, !connected, !connecting, phase != .processing, phase != .recording else { return }
+        Task { _ = await refreshHealth() }
+    }
+
+    func savePairing(_ config: PairConfig) {
+        pairing = config
+        PairingStore.save(config)
+        pcName = config.name
+        connected = false
+        connecting = false
+        showPairing = false
+        resetToIdle()
+        haptic(.success)
+        Task { _ = await refreshHealth(announceFailure: true) }
+    }
+
+    func unpair() {
+        if phase == .recording { cancelRecording(showToast: false) }
+        sentResetTask?.cancel()
+        sentResetTask = nil
+        PairingStore.clear()
+        pairing = nil
+        connected = false
+        connecting = false
+        showSettings = false
+        showHistory = false
+        showPairing = false
+        resetToIdle()
+        showToast("已移除配对")
+    }
+
+    func resetToIdle() {
+        sentResetTask?.cancel()
+        sentResetTask = nil
+        phase = .idle
+        currentText = ""
+        pendingId = nil
+        resultUid = nil
+        errorMessage = nil
+        errorKind = .none
+        errorRetry = .none
+        isPressing = false
+        inCancelZone = false
+        elapsed = 0
+        level = 0
+        isCommitting = false
+        updateIdleTimer()
+    }
+
+    func dismissError() {
+        resetToIdle()
+        haptic(.light)
+    }
+
+    // MARK: - 设置操作
+
+    func toggleSendDirect() {
+        guard phase != .recording, phase != .processing else { return }
+        sendDirect.toggle()
+        haptic(.light)
+    }
+
+    func cycleCleanMode() {
+        cleanMode = cleanMode == "light" ? "raw" : "light"
+        haptic(.light)
+    }
+
+    func toggleHaptics() {
+        hapticsEnabled.toggle()
+    }
+
+    // MARK: - 历史
+
+    private func persistHistory() {
+        if keepHistory, let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: Keys.history)
+        } else {
+            defaults.removeObject(forKey: Keys.history)
+        }
+    }
+
+    private func historyAddOrUpdate(id: String, text: String, mode: String, sent: Bool) {
+        guard keepHistory else { return }
+        var items = history
+        if let idx = items.firstIndex(where: { $0.id == id }) {
+            items[idx].text = text
+            items[idx].sent = sent
+            items[idx].mode = mode
+            items[idx].date = Date()
+        } else {
+            items.insert(HistoryItem(id: id, text: text, date: Date(), sent: sent, mode: mode), at: 0)
+        }
+        history = Array(items.prefix(20))
+        persistHistory()
+    }
+
+    private func historyMarkSent(id: String) {
+        guard keepHistory else { return }
+        var items = history
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].sent = true
+        history = items
+        persistHistory()
+    }
+
+    private func historyRemove(id: String) {
+        guard keepHistory else { return }
+        let items = history.filter { $0.id != id }
+        if items.count != history.count {
+            history = items
+            persistHistory()
+        }
+    }
+
+    func setKeepHistory(_ value: Bool) {
+        keepHistory = value
+    }
+
+    func clearHistory() {
+        history = []
+        persistHistory()
+        showToast("历史已清空")
+    }
+
+    // MARK: - Toast / 触觉 / 常亮
+
+    func showToast(_ message: String) {
+        toast = message
+        toastTask?.cancel()
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.toast == message { self.toast = "" }
+        }
+    }
+
+    private func haptic(_ kind: HapticKind) {
+        guard hapticsEnabled else { return }
+        switch kind {
+        case .light:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .medium:
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .rigid:
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        case .success:
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .error:
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        case .warning:
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
+    }
+
+    private func updateIdleTimer() {
+        let shouldStayOn = keepScreenOn || phase == .recording || phase == .processing
+        UIApplication.shared.isIdleTimerDisabled = shouldStayOn
+    }
+
+    // MARK: - PTT 手势
+
+    func pttChanged(_ translation: CGSize) {
+        switch phase {
+        case .idle, .preview, .sent, .error:
+            if !isPressing { beginPress() }
+        case .recording:
+            let inZone = translation.height < -cancelThreshold
+            if inZone != inCancelZone {
+                inCancelZone = inZone
+                haptic(inZone ? .rigid : .light)
+            }
+        case .processing:
+            break
+        }
+    }
+
+    func pttEnded(_ translation: CGSize) {
+        guard phase == .recording else {
+            if isPressing {
+                isPressing = false
+                pressToken += 1
+                showToast("按住说话")
+            }
+            return
+        }
+        let cancelled = translation.height < -cancelThreshold || inCancelZone
+        inCancelZone = false
+        if cancelled {
+            cancelRecording(showToast: true)
+        } else {
+            finishRecordingAndUpload()
+        }
+    }
+
+    private func beginPress() {
+        guard pairing != nil else { return }
+        pressToken += 1
+        let token = pressToken
+        isPressing = true
+        errorMessage = nil
+        haptic(.light)
+
+        switch phase {
+        case .preview:
+            discardPreviewShared()
+        case .sent:
+            sentResetTask?.cancel()
+            sentResetTask = nil
+            phase = .idle
+            currentText = ""
+            pendingId = nil
+            resultUid = nil
+        case .error:
+            phase = .idle
+            errorMessage = nil
+            errorKind = .none
+            errorRetry = .none
+        default:
+            break
+        }
+
+        Task { @MainActor [weak self] in
+            let granted = await AVAudioApplication.requestRecordPermission()
+            guard let self, self.pressToken == token, self.isPressing else { return }
+            if granted {
+                self.startRecorder()
+            } else {
+                self.isPressing = false
+                self.setError("没有麦克风权限，请在系统设置里允许“瞬语”使用麦克风", kind: .server, retry: .none)
+            }
+        }
+    }
+
+    // MARK: - 预览 / 提交 / 重试
+
+    private func discardPreviewShared() {
+        if let id = pendingId {
+            let client = makeClient()
+            Task { await client?.cancel(id: id) }
+            historyRemove(id: id)
+        }
+        pendingId = nil
+        resultUid = nil
+        currentText = ""
+        errorMessage = nil
+        errorKind = .none
+        errorRetry = .none
+        phase = .idle
+        updateIdleTimer()
+    }
+
+    func discardPreview() {
+        guard phase == .preview, !isCommitting else { return }
+        discardPreviewShared()
+        haptic(.light)
+    }
+
+    func commitPending() {
+        guard let id = pendingId, phase == .preview, !isCommitting else { return }
+        isCommitting = true
+        errorMessage = nil
+        haptic(.light)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isCommitting = false }
+            guard let client = self.makeClient() else {
+                self.setError("还没有配对电脑，请重新扫码", kind: .token, retry: .none)
+                return
+            }
+            do {
+                let res = try await client.commit(id: id)
+                if res.ok != false && res.sent == true {
+                    self.pendingId = nil
+                    self.errorMessage = nil
+                    self.errorKind = .none
+                    self.errorRetry = .none
+                    self.phase = .sent
+                    self.connected = true
+                    if let uid = self.resultUid { self.historyMarkSent(id: uid) }
+                    self.haptic(.success)
+                    self.scheduleSentReset()
+                    self.updateIdleTimer()
+                } else {
+                    let message = res.message ?? "粘贴失败，请检查电脑焦点窗口"
+                    self.errorMessage = message
+                    self.errorKind = .server
+                    self.errorRetry = .commit(id)
+                    self.showToast(message)
+                    self.haptic(.error)
+                }
+            } catch {
+                let kind = self.classify(error)
+                let message = self.describe(error)
+                if kind == .token {
+                    self.setError(message, kind: .token, retry: .none)
+                } else {
+                    if kind == .network { self.connected = false }
+                    self.errorMessage = message
+                    self.errorKind = .server
+                    self.errorRetry = .commit(id)
+                    self.showToast(message)
+                    self.haptic(.error)
+                    self.updateIdleTimer()
+                }
+            }
+        }
+    }
+
+    func retryLastAction() {
+        switch errorRetry {
+        case .none:
+            return
+        case .health:
+            phase = .idle
+            errorMessage = nil
+            errorKind = .none
+            errorRetry = .none
+            checkHealth()
+        case .upload(let data):
+            let mode = cleanMode
+            let direct = sendDirect
+            errorMessage = nil
+            errorKind = .none
+            phase = .processing
+            updateIdleTimer()
+            Task { @MainActor [weak self] in
+                await self?.performUpload(data, mode: mode, direct: direct)
+            }
+        case .commit(let id):
+            if phase == .error {
+                pendingId = id
+                errorMessage = nil
+                errorKind = .none
+                phase = .preview
+                commitPending()
+            } else {
+                commitPending()
+            }
+        }
+    }
+
+    private func scheduleSentReset() {
+        sentResetTask?.cancel()
+        sentResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled, self.phase == .sent else { return }
+            self.phase = .idle
+            self.currentText = ""
+            self.pendingId = nil
+            self.resultUid = nil
+            self.elapsed = 0
+            self.updateIdleTimer()
+        }
+    }
+
+    // MARK: - 上传与错误映射
+
+    private func performUpload(_ data: Data, mode: String, direct: Bool) async {
+        guard let client = makeClient() else {
+            setError("还没有配对电脑，请先扫描电脑二维码", kind: .token, retry: .none)
+            return
+        }
+        do {
+            let res = try await client.utterance(wav: data, mode: mode, autoSend: direct)
+            guard let text = res.text, !text.isEmpty else {
+                setError("识别失败，请再说一次", kind: .recognition, retry: .upload(data))
+                return
+            }
+            connected = true
+            currentText = text
+            resultMode = res.mode ?? mode
+            pendingId = res.id
+            resultUid = res.id ?? UUID().uuidString
+            let uid = resultUid ?? UUID().uuidString
+            let sent = res.sent == true
+
+            if direct && sent {
+                errorMessage = nil
+                errorKind = .none
+                errorRetry = .none
+                phase = .sent
+                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: true)
+                haptic(.success)
+                scheduleSentReset()
+            } else if direct {
+                // 直发但电脑端粘贴失败：回到预览，可点“发送”重试
+                errorMessage = res.message ?? "自动粘贴失败，可点“发送”重试"
+                errorKind = .server
+                if let rid = res.id {
+                    errorRetry = .commit(rid)
+                } else {
+                    errorRetry = .upload(data)
+                }
+                phase = .preview
+                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
+                haptic(.warning)
+            } else {
+                errorMessage = nil
+                errorKind = .none
+                if let rid = res.id {
+                    errorRetry = .commit(rid)
+                } else {
+                    errorRetry = .none
+                }
+                phase = .preview
+                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
+                haptic(.light)
+            }
+            updateIdleTimer()
+        } catch {
+            let kind = classify(error)
+            setError(describe(error), kind: kind, retry: .upload(data))
+        }
+    }
+
+    private func classify(_ error: Error) -> ErrorKind {
+        guard let e = error as? ShunyuError else { return .server }
+        switch e {
+        case .transport:
+            return .network
+        case .decoding:
+            return .server
+        case .http(_, let code, _):
+            switch code {
+            case "bad_token": return .token
+            case "paused": return .paused
+            case "busy": return .busy
+            case "empty_text", "invalid_audio", "audio_too_large": return .recognition
+            default: return .server
+            }
+        }
+    }
+
+    private func describe(_ error: Error) -> String {
+        guard let e = error as? ShunyuError else {
+            return "出错了：\(error.localizedDescription)"
+        }
+        switch e {
+        case .transport(let message):
+            return message
+        case .decoding:
+            return "电脑返回了无法识别的数据"
+        case .http(let status, let code, let message):
+            if let message, !message.isEmpty { return message }
+            switch code {
+            case "bad_token": return "配对已失效，请重新扫描电脑二维码"
+            case "paused": return "电脑端已暂停接收"
+            case "busy": return "电脑正在处理上一条，请稍后重试"
+            case "empty_text": return "未识别到有效语音，请再说一次"
+            case "invalid_audio": return "音频无效，请重说"
+            case "audio_too_large": return "录音太长，请控制在 60 秒以内"
+            case "expired": return "待发送内容已过期，请重说"
+            default: return "电脑端出错（HTTP \(status)）"
+            }
+        }
+    }
+
+    private func setError(_ message: String, kind: ErrorKind, retry: RetryAction) {
+        sentResetTask?.cancel()
+        sentResetTask = nil
+        phase = .error
+        errorMessage = message
+        errorKind = kind
+        errorRetry = retry
+        isPressing = false
+        inCancelZone = false
+        elapsed = 0
+        level = 0
+        if kind == .network || kind == .token { connected = false }
+        haptic(.error)
+        updateIdleTimer()
+    }
+
+    // MARK: - 录音
+
+    private func startRecorder() {
+        guard pairing != nil else {
+            isPressing = false
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .default, options: [])
+            try session.setActive(true)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("shunyu_\(UUID().uuidString).wav")
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: 16000.0,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+            ]
+            let r = try AVAudioRecorder(url: url, settings: settings)
+            r.isMeteringEnabled = true
+            r.prepareToRecord()
+            guard r.record() else {
+                isPressing = false
+                setError("录音启动失败，请重试", kind: .server, retry: .none)
+                return
+            }
+            recorder = r
+            recordingURL = url
+            recordingStart = Date()
+            elapsed = 0
+            level = 0
+            inCancelZone = false
+            currentText = ""
+            pendingId = nil
+            resultUid = nil
+            errorMessage = nil
+            errorKind = .none
+            errorRetry = .none
+            phase = .recording
+            startTimer()
+            updateIdleTimer()
+        } catch {
+            isPressing = false
+            setError("录音失败：\(error.localizedDescription)", kind: .server, retry: .none)
+        }
+    }
+
+    private func startTimer() {
+        stopTimer()
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tick()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        guard phase == .recording, let r = recorder else { return }
+        r.updateMeters()
+        let db = r.averagePower(forChannel: 0)
+        let norm = max(0, min(1, (db + 50) / 50))
+        level = Float(max(0.1, norm))
+        elapsed = Date().timeIntervalSince(recordingStart)
+        if elapsed >= 60 {
+            finishRecordingAndUpload()
+        }
+    }
+
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func cleanupFile(_ url: URL?) {
+        guard let url else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func cancelRecording(showToast: Bool) {
+        stopTimer()
+        recorder?.stop()
+        recorder = nil
+        deactivateSession()
+        cleanupFile(recordingURL)
+        recordingURL = nil
+        isPressing = false
+        inCancelZone = false
+        elapsed = 0
+        level = 0
+        phase = .idle
+        if showToast { showToast("已取消") }
+        updateIdleTimer()
+    }
+
+    private func finishRecordingAndUpload() {
+        guard phase == .recording else { return }
+        let duration = elapsed
+        let url = recordingURL
+        stopTimer()
+        recorder?.stop()
+        recorder = nil
+        deactivateSession()
+        recordingURL = nil
+        isPressing = false
+        inCancelZone = false
+        level = 0
+        guard let url else {
+            phase = .idle
+            updateIdleTimer()
+            return
+        }
+        let data = try? Data(contentsOf: url)
+        cleanupFile(url)
+        guard let data, !data.isEmpty else {
+            setError("读取录音失败，请重说", kind: .recognition, retry: .none)
+            return
+        }
+        guard duration >= 0.35 else {
+            elapsed = 0
+            phase = .idle
+            showToast("按住说话（时间太短）")
+            updateIdleTimer()
+            return
+        }
+        let mode = cleanMode
+        let direct = sendDirect
+        errorMessage = nil
+        errorKind = .none
+        errorRetry = .upload(data)
+        phase = .processing
+        updateIdleTimer()
+        Task { @MainActor [weak self] in
+            await self?.performUpload(data, mode: mode, direct: direct)
+        }
+    }
+
+    private func handleInterruption() {
+        if phase == .recording {
+            cancelRecording(showToast: false)
+            showToast("录音被中断，请重说")
+        }
+    }
+
+    // MARK: - 前后台
+
+    func appDidBecomeActive() {
+        updateIdleTimer()
+        if pairing != nil && !connected {
+            periodicReconnect()
+        }
+    }
+
+    func appDidEnterBackground() {
+        if phase == .recording {
+            cancelRecording(showToast: false)
+            showToast("录音被中断，请重说")
+        }
+    }
+}
