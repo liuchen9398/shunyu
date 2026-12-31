@@ -44,17 +44,32 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 ## 构建（开发者）
 
-环境：Rust stable（本机 1.97）+ MSVC 工具链（VS Build Tools + Windows SDK，本机 `G:\vs-buildtools`）。
+### 云构建（推荐，零本地 `target`）
+
+仓库公开，标准 runner 免费。push 到 `pc-rust/**` 会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
+
+1. `cargo test --release`（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）；
+2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
+3. 上传 artifact `Shunyu-windows-exe`（`Shunyu.exe`，保留 30 天）。
+
+本地只需下载 artifact 的 `Shunyu.exe`（约 29 MB）替换 `dist\Shunyu.exe`，使用 `gh run download <run-id> -n Shunyu-windows-exe`。
+
+### 本地构建（仅在明确需要时）
+
+环境：Rust stable（本机 1.97）+ MSVC 工具链（VS Build Tools + Windows SDK，本机 `G:\vs-buildtools`）。`[profile.dev] debug = 0` 让本地测试不生成调试信息；`cargo test --release` 与发布产物共用 release 依赖，`target` 更小。
 
 ```powershell
 cd "D:\Claude project\shunyu\pc-rust"
 
-# 测试（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）
-cargo test
+# 测试（31 项）
+cargo test --release
 
-# 发布构建（thin LTO + strip；首次构建 sherpa-onnx crate 会从 GitHub Releases 下载官方静态库）
+# 发布构建
 cargo build --release
 Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
+
+# 完成后务必清理
+cargo clean
 ```
 
 - 当前产物：`dist\Shunyu.exe`，29,603,840 字节，SHA-256 `dbe1307169d7127dadcc42617b69206ea89c0888c4d03c9d008c0a7cef72c25f`（`target/`、`dist/` 已 gitignore，可随时重建）。

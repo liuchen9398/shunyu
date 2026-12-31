@@ -1,0 +1,59 @@
+name: PC Rust · Test & Build Windows exe
+
+# 无本地编译：公开仓库标准 Windows runner 免费。push 到 pc-rust/** 时云端
+# cargo test --release + cargo build --release，上传 Shunyu.exe artifact；
+# 本地只下载 exe，不产生 target/ 中间产物。测试产物与发布共用 release profile。
+
+on:
+  push:
+    paths:
+      - "pc-rust/**"
+      - ".github/workflows/pc-rust-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pc-rust-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pc-rust -> target
+
+      - name: Test (release profile)
+        working-directory: pc-rust
+        run: cargo test --release
+
+      - name: Build release exe
+        working-directory: pc-rust
+        run: cargo build --release
+
+      - name: Show exe info
+        working-directory: pc-rust
+        shell: pwsh
+        run: |
+          $f = Get-Item target/release/Shunyu.exe
+          "Size: $($f.Length) bytes"
+          "SHA256: $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)"
+
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Shunyu-windows-exe
+          path: pc-rust/target/release/Shunyu.exe
+          if-no-files-found: error
+          retention-days: 30

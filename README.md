@@ -26,7 +26,8 @@
 - `pc-rust/` — **Windows 原生客户端（当前主用，Rust + egui，`0.4.0-native`）**
   - 单文件 `pc-rust\dist\Shunyu.exe`（约 29.6 MB，无 Python 依赖）；启动即出 HTTP/窗口/托盘，模型后台加载
   - 原生 Fluent 风格单窗口（概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置）+ 原生系统托盘；协议兼容 iOS，配置/规则/历史/Token 共用 `%APPDATA%\shunyu`
-  - `pc-rust\README.md`：构建（`cargo build --release`）、运行、协议、目录与已知限制
+  - `pc-rust\README.md`：构建（GitHub Actions 云构建，或本地 `cargo build --release`）、运行、协议、目录与已知限制
+  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`（artifact `Shunyu-windows-exe`，监听 `pc-rust/**`）
 - `pc/` — Windows 客户端（旧 Python M2 版本 `0.3.0-m2`，保留作为参考/回退）
   - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
   - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
@@ -34,7 +35,7 @@
   - `.github/workflows/ios-m1-build.yml` — 无 Mac 构建：GitHub Actions macOS runner 编译未签名 IPA（artifact `Shunyu-unsigned-ipa`，监听 `ios/Shunyu/**`）
 - `ios/ShunyuM0/` — iOS 最小验证工程（M0 留存，`ios/README.md`；`.github/workflows/ios-m0-build.yml`）
 - `.gitignore` — 排除 `.venv`、模型、`pc/config.json`（含 token）、XcodeGen 生成物
-- GitHub 私有仓库（origin）：<https://github.com/liuchen9398/shunyu>
+- GitHub 公开仓库（origin）：<https://github.com/liuchen9398/shunyu>（公开仓库标准 runner 的 Actions 免费）
 
 ## 状态
 
@@ -43,5 +44,6 @@
 - 阶段 1（M1）MVP 体验版：**完成并真机跑通** — PC 托盘客户端（配对二维码/设置/历史/日志/防火墙/开机自启/rules.yaml）+ iOS 正式对讲机 App（扫码/手动配对、预览/直发、上滑取消、触觉、设置、历史），真机实测预览/直发/长录音均通过，详见 [docs/M1-验证记录.md](docs/M1-验证记录.md)
 - 阶段 2（M2）体验打磨：**完成（PC 端已生效，iOS 待重签安装验证）** — 界面交互修复（去掉重复设置入口、页面切换动画、二级页不再重叠透底）；词典与热词管理、场景模板、删除上一句口令、智能剪贴板恢复、粘贴失败诊断、断线重连增强、全局快捷键 Ctrl+Alt+Space、历史未读提示、诊断日志导出、模型预热、旧 rules.yaml 自动升级、一键环境脚本；PC 48 项测试通过，iOS 构建 run 52959144447（0.3.0 build 2，未签名 IPA 2,469,776 字节），详见 [docs/M2-验证记录.md](docs/M2-验证记录.md)
 - 阶段 2.1（PC 原生客户端）：**已完成并切换到原生版运行** — `pc-rust/` Rust + egui 重写：单文件 `Shunyu.exe`（29.6 MB）、原生 Fluent 风格界面与系统托盘、启动约 0.4–0.7 s 出窗口/托盘（模型后台约 1.7 s 就绪）、规则整理 ~2 ms / ASR ~0.2 s；协议/Token/历史/设备与 iOS 完全兼容；`cargo test` 31 项通过；详见 [docs/原生客户端-验证记录.md](docs/原生客户端-验证记录.md)
+- 构建方式：仓库已公开；PC 与 iOS 均由 GitHub Actions 云构建（标准 runner 免费），本地不保留 `target/`（详见 `AGENTS.md` 构建约定）
 - 等待：用 Sideloadly 重签安装 M2 IPA 并在真机完成 M2 待验项（场景模板、词典生效、重新扫码覆盖/动画、暂停/配对失效状态、热键未读、诊断导出等）；原生客户端建议人工右键托盘走一遍菜单（待确认项）
 - 下一步（可选）：M2 真机验收与日常自用反馈；原生客户端 exe 图标/托盘菜单人工确认；M3 按需评估（实时字幕、小模型润色、多电脑、Widget/Action Button、TLS 等）
