@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -71,7 +71,7 @@ jobs:
           shasum -a 256 build/ShunyuM0-unsigned.ipa
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ShunyuM0-unsigned-ipa
           path: ios/ShunyuM0/build/ShunyuM0-unsigned.ipa

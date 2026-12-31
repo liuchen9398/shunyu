@@ -31,7 +31,6 @@ open ShunyuM0.xcodeproj
 3. 运行到真机。
 
 > 免费 Apple ID 签名 7 天有效；有 $99/年开发者账号建议用 TestFlight（90 天）。
-> 如果 iOS 26 SDK 提示 `requestRecordPermission` 弃用，只是警告，不影响运行。
 
 ## 使用步骤（与 PC 联调）
 

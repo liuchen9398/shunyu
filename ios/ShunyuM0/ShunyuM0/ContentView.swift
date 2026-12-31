@@ -104,14 +104,12 @@ final class M0ViewModel: NSObject, ObservableObject, AVAudioRecorderDelegate {
     func startRecording() {
         guard !isRecording, !isProcessing else { return }
         errorMessage = nil
-        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-            guard let self else { return }
+        Task {
+            let granted = await AVAudioApplication.requestRecordPermission()
             if granted {
-                Task { @MainActor in self.beginRecording() }
+                beginRecording()
             } else {
-                Task { @MainActor in
-                    self.errorMessage = "没有麦克风权限：请在系统设置中允许“瞬语 M0”使用麦克风"
-                }
+                errorMessage = "没有麦克风权限：请在系统设置中允许“瞬语 M0”使用麦克风"
             }
         }
     }
