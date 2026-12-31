@@ -50,9 +50,21 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 1. `cargo test --release`（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
-3. 上传 artifact `Shunyu-windows-exe`（`Shunyu.exe`，保留 30 天）。
+3. 读取 `VERSION`（如 `0.4.0-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
+4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.4.0-native.exe`，保留 30 天）。
 
-本地只需下载 artifact 的 `Shunyu.exe`（约 29 MB）替换 `dist\Shunyu.exe`，使用 `gh run download <run-id> -n Shunyu-windows-exe`。
+云构建成功后把产物下载到 `dist`（agent 每次自动执行）：
+
+```powershell
+gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
+# 得到 pc-rust\dist\Shunyu-0.4.0-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
+```
+
+### 版本号
+
+- 唯一来源：`pc-rust/VERSION`（当前 `0.4.0-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.4.1-native`、`0.4.2-native`…）。
+- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.4.0-native`）。
+- 版本号字符串只影响展示与 `version` 字段值，不改变 HTTP 协议结构（iOS 仍按 `0.3.x-m2` 兼容）。
 
 ### 本地构建（仅在明确需要时）
 
@@ -72,7 +84,7 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe`，29,603,840 字节，SHA-256 `dbe1307169d7127dadcc42617b69206ea89c0888c4d03c9d008c0a7cef72c25f`（`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe`（及带版本副本 `dist\Shunyu-0.4.0-native.exe`）来自云构建，SHA-256 与大小见 GitHub Actions artifact（`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
 
@@ -96,8 +108,10 @@ cargo clean
 ```
 pc-rust/
 ├─ Cargo.toml / Cargo.lock
+├─ VERSION                  PC 版本号唯一来源（0.4.0-native）
+├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源
 ├─ README.md
-├─ dist/Shunyu.exe          最新发布 exe（gitignore，本地生成）
+├─ dist/Shunyu.exe          最新运行用 exe；dist/Shunyu-<VERSION>.exe 为云构建带版本产物（gitignore）
 └─ src/
    ├─ main.rs               入口：日志 → 单实例 → 配置 → Runtime（后台模型）→ HTTP → UI+托盘
    ├─ config.rs             Config（与 Python 字段/默认/校验兼容）、路径、本机 IP（友好网卡名）

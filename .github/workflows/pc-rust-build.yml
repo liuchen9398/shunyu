@@ -38,22 +38,36 @@ jobs:
         working-directory: pc-rust
         run: cargo test --release
 
+      - name: Read version
+        id: version
+        working-directory: pc-rust
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "Version: $v"
+
       - name: Build release exe
         working-directory: pc-rust
         run: cargo build --release
 
-      - name: Show exe info
+      - name: Package versioned exe
         working-directory: pc-rust
         shell: pwsh
         run: |
-          $f = Get-Item target/release/Shunyu.exe
+          $v = '${{ steps.version.outputs.version }}'
+          $src = 'target/release/Shunyu.exe'
+          $f = Get-Item $src
           "Size: $($f.Length) bytes"
           "SHA256: $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)"
+          "FileVersion: $($f.VersionInfo.FileVersion)"
+          "ProductVersion: $($f.VersionInfo.ProductVersion)"
+          Copy-Item $src "target/release/Shunyu-$v.exe" -Force
 
       - name: Upload exe artifact
         uses: actions/upload-artifact@v7
         with:
           name: Shunyu-windows-exe
-          path: pc-rust/target/release/Shunyu.exe
+          path: pc-rust/target/release/Shunyu-${{ steps.version.outputs.version }}.exe
           if-no-files-found: error
           retention-days: 30

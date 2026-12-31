@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "shunyu";
-pub const VERSION: &str = "0.4.0-native";
+pub const VERSION: &str = env!("SHUNYU_VERSION");
 pub const MODEL_NAME: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 pub const PASTE_METHODS: [&str; 3] = ["auto", "clipboard", "direct"];
 pub const MODES: [&str; 2] = ["light", "raw"];

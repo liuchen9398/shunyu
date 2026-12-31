@@ -27,7 +27,7 @@
   - 单文件 `pc-rust\dist\Shunyu.exe`（约 29.6 MB，无 Python 依赖）；启动即出 HTTP/窗口/托盘，模型后台加载
   - 原生 Fluent 风格单窗口（概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置）+ 原生系统托盘；协议兼容 iOS，配置/规则/历史/Token 共用 `%APPDATA%\shunyu`
   - `pc-rust\README.md`：构建（GitHub Actions 云构建，或本地 `cargo build --release`）、运行、协议、目录与已知限制
-  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`（artifact `Shunyu-windows-exe`，监听 `pc-rust/**`）
+  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`，产物 `Shunyu-<VERSION>.exe`（artifact `Shunyu-windows-exe`，监听 `pc-rust/**`；版本号来自 `pc-rust/VERSION`，当前 `0.4.0-native`），构建后下载到 `pc-rust\dist\`
 - `pc/` — Windows 客户端（旧 Python M2 版本 `0.3.0-m2`，保留作为参考/回退）
   - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
   - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
