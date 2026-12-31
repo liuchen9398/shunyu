@@ -1,0 +1,356 @@
+//! Windows 文本注入：剪贴板 + Ctrl+V 为主，SendInput Unicode 逐字兜底；
+//! 智能剪贴板恢复 + 粘贴失败诊断（管理员目标窗口/前台进程/剪贴板兜底）。
+
+use serde_json::{json, Value};
+use std::ffi::c_void;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_CONTROL, VK_V,
+};
+use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+};
+
+const CF_UNICODETEXT: u32 = 13;
+
+#[derive(Clone, Debug, Default)]
+pub struct ForegroundInfo {
+    pub title: String,
+    pub process: String,
+    pub pid: u32,
+}
+
+pub fn get_foreground_title() -> String {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+fn process_name(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(h);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or(full)
+    }
+}
+
+pub fn get_foreground_info() -> ForegroundInfo {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return ForegroundInfo::default();
+        }
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        let title = if n > 0 {
+            String::from_utf16_lossy(&buf[..n as usize]).chars().take(160).collect()
+        } else {
+            String::new()
+        };
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        ForegroundInfo { title, process: process_name(pid), pid }
+    }
+}
+
+pub fn is_self_elevated() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+pub fn is_process_elevated(pid: u32) -> Option<bool> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) == 0 {
+            CloseHandle(handle);
+            return None;
+        }
+        let mut elevation: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        Some(elevation.TokenIsElevated != 0)
+    }
+}
+
+pub fn get_clipboard_text() -> Option<String> {
+    for _ in 0..8 {
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                let res = (|| -> Option<String> {
+                    let handle = GetClipboardData(CF_UNICODETEXT);
+                    if handle.is_null() {
+                        return None;
+                    }
+                    let ptr = GlobalLock(handle);
+                    if ptr.is_null() {
+                        return None;
+                    }
+                    let mut len = 0usize;
+                    let units = ptr as *const u16;
+                    // 最多读取 2M 个 UTF-16 单元，避免异常句柄导致越界
+                    while len < 2_000_000 && *units.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(units, len);
+                    let text = String::from_utf16_lossy(slice);
+                    GlobalUnlock(handle);
+                    Some(text)
+                })();
+                CloseClipboard();
+                return res;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    None
+}
+
+pub fn set_clipboard_text(text: &str) -> bool {
+    let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = data.len() * 2;
+    for _ in 0..8 {
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                let ok = (|| -> bool {
+                    EmptyClipboard();
+                    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                    if hmem.is_null() {
+                        return false;
+                    }
+                    let ptr = GlobalLock(hmem);
+                    if ptr.is_null() {
+                        GlobalFree(hmem);
+                        return false;
+                    }
+                    std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, ptr as *mut u8, bytes);
+                    GlobalUnlock(hmem);
+                    if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                        GlobalFree(hmem);
+                        return false;
+                    }
+                    true
+                })();
+                CloseClipboard();
+                return ok;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+fn key_event(vk: u16, scan: u16, flags: u32) -> INPUT {
+    let mut inp: INPUT = unsafe { std::mem::zeroed() };
+    inp.r#type = INPUT_KEYBOARD;
+    inp.Anonymous.ki = KEYBDINPUT {
+        wVk: vk,
+        wScan: scan,
+        dwFlags: flags,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    inp
+}
+
+fn send_inputs(inputs: &[INPUT]) -> u32 {
+    if inputs.is_empty() {
+        return 0;
+    }
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) }
+}
+
+pub fn send_ctrl_v() -> bool {
+    let events = [
+        key_event(VK_CONTROL, 0, 0),
+        key_event(VK_V, 0, 0),
+        key_event(VK_V, 0, KEYEVENTF_KEYUP),
+        key_event(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+    ];
+    send_inputs(&events) == events.len() as u32
+}
+
+/// SendInput Unicode 逐字注入（中文/英文/符号均可，不受输入法状态影响）。
+pub fn send_unicode_text(text: &str, per_char_delay: Duration) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut i = 0usize;
+    let mut ok = true;
+    while i < units.len() {
+        let chunk = 32.min(units.len() - i);
+        let mut events: Vec<INPUT> = Vec::with_capacity(chunk * 2);
+        for &unit in &units[i..i + chunk] {
+            events.push(key_event(0, unit, KEYEVENTF_UNICODE));
+            events.push(key_event(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        }
+        if send_inputs(&events) != events.len() as u32 {
+            ok = false;
+            break;
+        }
+        i += chunk;
+        std::thread::sleep(per_char_delay);
+    }
+    ok
+}
+
+pub fn inject_text(
+    text: &str,
+    method: &str,
+    restore_clipboard: bool,
+    restore_delay_ms: u32,
+    smart_restore: bool,
+) -> Value {
+    if text.is_empty() {
+        return json!({
+            "ok": false, "method": method, "error": "empty_text",
+            "detail": "没有可粘贴的文本", "message": "没有可粘贴的文本"
+        });
+    }
+    let mut notes: Vec<String> = Vec::new();
+    let mut old: Option<String> = None;
+    let mut wrote_clipboard = false;
+
+    if method == "clipboard" {
+        old = get_clipboard_text();
+        wrote_clipboard = set_clipboard_text(text);
+        if !wrote_clipboard {
+            notes.push("无法写入剪贴板（可能被其他程序占用）".to_string());
+        } else {
+            std::thread::sleep(Duration::from_millis(60));
+            if !send_ctrl_v() {
+                notes.push("发送 Ctrl+V 失败".to_string());
+            } else {
+                std::thread::sleep(Duration::from_millis(restore_delay_ms.max(50) as u64));
+                let mut restored = false;
+                let mut skipped = false;
+                if restore_clipboard {
+                    if let Some(old_text) = old.clone() {
+                        if smart_restore {
+                            let current = get_clipboard_text();
+                            if current.as_deref() == Some(text) {
+                                restored = set_clipboard_text(&old_text);
+                            } else {
+                                skipped = true;
+                            }
+                        } else {
+                            restored = set_clipboard_text(&old_text);
+                        }
+                    } else {
+                        skipped = true;
+                    }
+                }
+                return json!({
+                    "ok": true, "method": "clipboard",
+                    "restored_clipboard": restored,
+                    "clipboard_restore_skipped": skipped
+                });
+            }
+        }
+    }
+
+    // direct fallback 或 method="direct"
+    if send_unicode_text(text, Duration::from_millis(2)) {
+        if wrote_clipboard && restore_clipboard {
+            if let Some(old_text) = old {
+                set_clipboard_text(&old_text);
+            }
+        }
+        let mut res = json!({"ok": true, "method": "direct"});
+        if !notes.is_empty() {
+            res["fallback_reason"] = json!(notes.join("；"));
+        }
+        return res;
+    }
+
+    let fg = get_foreground_info();
+    let elevated_target = if fg.pid != 0 { is_process_elevated(fg.pid) } else { None };
+    let (error, mut detail) = if elevated_target == Some(true) && !is_self_elevated() {
+        let name = if !fg.process.is_empty() {
+            fg.process.clone()
+        } else if !fg.title.is_empty() {
+            fg.title.clone()
+        } else {
+            "管理员程序".to_string()
+        };
+        (
+            "elevated_target",
+            format!(
+                "目标窗口（{name}）以管理员身份运行，普通权限的瞬语无法向它粘贴。请以管理员身份运行瞬语，或改用普通窗口。"
+            ),
+        )
+    } else {
+        (
+            "sendinput_failed",
+            "粘贴失败：无法发送按键（目标窗口可能未聚焦、被系统拦截，或剪贴板被占用）。".to_string(),
+        )
+    };
+    let kept = set_clipboard_text(text);
+    if kept {
+        detail.push_str("文本已保留在电脑剪贴板，可手动 Ctrl+V。");
+    }
+    let mut res = json!({
+        "ok": false, "method": "direct", "error": error, "detail": detail, "message": detail,
+        "foreground": {"title": fg.title, "process": fg.process, "pid": fg.pid},
+        "clipboard_fallback": kept
+    });
+    if let Some(e) = elevated_target {
+        res["foreground_elevated"] = json!(e);
+    }
+    if !notes.is_empty() {
+        res["fallback_reason"] = json!(notes.join("；"));
+    }
+    res
+}

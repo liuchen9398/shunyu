@@ -1,0 +1,622 @@
+//! 共享运行时：配置/规则/历史/设备/待发送队列/模型加载/暂停/注入/协议处理。
+
+use crate::asr::{AsrEngine, AudioError, SherpaAsr};
+use crate::config::{self, Config, VERSION};
+use crate::inject;
+use crate::rules::{self, EngineRules};
+use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
+use crate::text::clean_text;
+use chrono::Local;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+pub const PENDING_TTL: f64 = 120.0;
+
+struct Pending {
+    text: String,
+    ts: f64,
+}
+
+struct ModelState {
+    ready: bool,
+    loading: bool,
+    error: Option<String>,
+    asr: Option<Arc<dyn AsrEngine>>,
+    load_ms: f64,
+    warmup_ms: f64,
+}
+
+#[derive(Default)]
+pub struct ServerState {
+    pub started: bool,
+    pub error: Option<String>,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+    pub timings: Option<Value>,
+}
+
+impl ApiError {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self { status, code, message: message.into(), timings: None }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"ok": false, "error": self.code, "message": self.message});
+        if let Some(t) = &self.timings {
+            v["timings"] = t.clone();
+        }
+        v
+    }
+}
+
+pub struct Runtime {
+    pub config_file: PathBuf,
+    pub data_dir: PathBuf,
+    pub rules_file: PathBuf,
+    config: RwLock<Config>,
+    rules: RwLock<EngineRules>,
+    history: Mutex<HistoryStore>,
+    devices: Mutex<DeviceStore>,
+    pending: Mutex<HashMap<String, Pending>>,
+    process_lock: Mutex<()>,
+    paused: AtomicBool,
+    model: Mutex<ModelState>,
+    model_cv: Condvar,
+    pub server_state: Mutex<ServerState>,
+}
+
+fn load_effective_rules(rules_file: &Path, inline: &Value) -> EngineRules {
+    rules::ensure_rules_file(rules_file);
+    let mut engine = match rules::load_rules_doc(rules_file, false) {
+        Some(doc) => rules::rules_from_json(&doc),
+        None => EngineRules::default(),
+    };
+    if inline.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+        rules::apply_rules_json(&mut engine, inline, true);
+    }
+    engine
+}
+
+impl Runtime {
+    pub fn new(
+        mut config: Config,
+        config_file: PathBuf,
+        data_dir: PathBuf,
+        asr: Option<Arc<dyn AsrEngine>>,
+        async_load: bool,
+    ) -> Arc<Self> {
+        config.sanitize();
+        let _ = std::fs::create_dir_all(&data_dir);
+        let rules_file = data_dir.join("rules.yaml");
+        let history = HistoryStore::new(data_dir.join("history.json"), config.keep_history);
+        let devices = DeviceStore::new(data_dir.join("devices.json"));
+        let engine = load_effective_rules(&rules_file, &config.rules);
+        let model = if let Some(a) = asr {
+            ModelState { ready: true, loading: false, error: None, asr: Some(a), load_ms: 0.0, warmup_ms: 0.0 }
+        } else {
+            ModelState { ready: false, loading: async_load, error: None, asr: None, load_ms: 0.0, warmup_ms: 0.0 }
+        };
+        let paused = config.paused;
+        let rt = Arc::new(Self {
+            config_file,
+            data_dir,
+            rules_file,
+            config: RwLock::new(config),
+            rules: RwLock::new(engine),
+            history: Mutex::new(history),
+            devices: Mutex::new(devices),
+            pending: Mutex::new(HashMap::new()),
+            process_lock: Mutex::new(()),
+            paused: AtomicBool::new(paused),
+            model: Mutex::new(model),
+            model_cv: Condvar::new(),
+            server_state: Mutex::new(ServerState::default()),
+        });
+        if async_load {
+            let need_load = {
+                let m = rt.model.lock().unwrap();
+                !m.ready && m.loading
+            };
+            if need_load {
+                let rt2 = rt.clone();
+                let _ = std::thread::Builder::new()
+                    .name("shunyu-model".to_string())
+                    .spawn(move || rt2.load_model_background());
+            }
+        }
+        rt
+    }
+
+    /// 测试/特殊场景：用默认数据目录与配置路径构建。
+    pub fn with_defaults(asr: Option<Arc<dyn AsrEngine>>, async_load: bool) -> Arc<Self> {
+        let data_dir = config::data_dir();
+        let config_file = config::config_path();
+        let cfg = config::load_config(&config_file);
+        Self::new(cfg, config_file, data_dir, asr, async_load)
+    }
+
+    fn load_model_background(self: Arc<Self>) {
+        let (model_dir, threads, warmup) = {
+            let cfg = self.config.read().unwrap();
+            (cfg.model_dir.clone(), cfg.num_threads, cfg.warmup)
+        };
+        log::info!(target: "shunyu", "加载 SenseVoiceSmall 模型 ...");
+        match SherpaAsr::new(&model_dir, threads) {
+            Ok(mut asr) => {
+                log::info!(target: "shunyu", "模型加载完成（{:.0} ms）", asr.load_ms);
+                if warmup {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asr.warmup())) {
+                        Ok(ms) => log::info!(target: "shunyu", "模型预热完成（{:.0} ms）", ms),
+                        Err(_) => log::error!(target: "shunyu", "模型预热失败（不影响正常使用）"),
+                    }
+                }
+                let load_ms = asr.load_ms;
+                let warmup_ms = asr.warmup_ms;
+                let mut st = self.model.lock().unwrap();
+                st.asr = Some(Arc::new(asr));
+                st.ready = true;
+                st.loading = false;
+                st.error = None;
+                st.load_ms = load_ms;
+                st.warmup_ms = warmup_ms;
+                self.model_cv.notify_all();
+            }
+            Err(e) => {
+                log::error!(target: "shunyu", "模型加载失败: {e}");
+                let mut st = self.model.lock().unwrap();
+                st.ready = false;
+                st.loading = false;
+                st.error = Some(e);
+                self.model_cv.notify_all();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 模型状态
+
+    pub fn model_ready(&self) -> bool {
+        self.model.lock().unwrap().ready
+    }
+
+    pub fn model_loading(&self) -> bool {
+        self.model.lock().unwrap().loading
+    }
+
+    pub fn model_error(&self) -> Option<String> {
+        self.model.lock().unwrap().error.clone()
+    }
+
+    pub fn model_metrics(&self) -> (f64, f64) {
+        let st = self.model.lock().unwrap();
+        (st.load_ms, st.warmup_ms)
+    }
+
+    pub fn wait_model_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.model.lock().unwrap();
+        loop {
+            if st.ready {
+                return true;
+            }
+            if st.error.is_some() || (!st.loading && st.asr.is_none()) {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (g, _) = self.model_cv.wait_timeout(st, deadline - now).unwrap();
+            st = g;
+        }
+    }
+
+    fn asr_engine(&self) -> Option<Arc<dyn AsrEngine>> {
+        self.model.lock().unwrap().asr.clone()
+    }
+
+    // ------------------------------------------------------------ 配置
+
+    pub fn config(&self) -> Config {
+        self.config.read().unwrap().clone()
+    }
+
+    /// 应用 UI 修改的配置并保存；若保留历史开关变化，同步历史仓库。
+    pub fn apply_config(&self, mut new_cfg: Config) -> Result<Config, String> {
+        new_cfg.sanitize();
+        let old = self.config.read().unwrap().clone();
+        new_cfg.paused = old.paused;
+        new_cfg.dry_run = old.dry_run;
+        config::save_config(&new_cfg, &self.config_file)?;
+        *self.config.write().unwrap() = new_cfg.clone();
+        if old.keep_history != new_cfg.keep_history {
+            self.history.lock().unwrap().set_keep(new_cfg.keep_history);
+        }
+        Ok(new_cfg)
+    }
+
+    pub fn check_token(&self, token: &str) -> bool {
+        let expected = self.config.read().unwrap().token.clone();
+        if token.is_empty() || expected.is_empty() {
+            return false;
+        }
+        let a = token.as_bytes();
+        let b = expected.as_bytes();
+        let mut diff = (a.len() != b.len()) as u8;
+        let n = a.len().max(b.len());
+        for i in 0..n {
+            let x = *a.get(i).unwrap_or(&0);
+            let y = *b.get(i).unwrap_or(&0);
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    pub fn touch_device(&self, device_id: Option<&str>, name: Option<&str>) {
+        self.devices.lock().unwrap().touch(device_id, name);
+    }
+
+    pub fn reset_token(&self) -> Result<String, String> {
+        let token = {
+            let mut cfg = self.config.write().unwrap();
+            cfg.token = config::new_token();
+            config::save_config(&cfg, &self.config_file)?;
+            cfg.token.clone()
+        };
+        self.devices.lock().unwrap().clear();
+        log::info!(target: "shunyu", "[pair] token reset");
+        Ok(token)
+    }
+
+    // ------------------------------------------------------------ 规则 / 模板
+
+    pub fn reload_rules(&self) -> EngineRules {
+        let inline = self.config.read().unwrap().rules.clone();
+        let engine = load_effective_rules(&self.rules_file, &inline);
+        *self.rules.write().unwrap() = engine.clone();
+        log::info!(target: "shunyu", "[rules] 已重新加载 {}", self.rules_file.display());
+        engine
+    }
+
+    pub fn effective_rules(&self) -> EngineRules {
+        self.rules.read().unwrap().clone()
+    }
+
+    pub fn templates_public(&self) -> Vec<Value> {
+        self.rules
+            .read()
+            .unwrap()
+            .templates
+            .iter()
+            .map(|t| json!({"id": t.id, "name": t.name}))
+            .collect()
+    }
+
+    // ------------------------------------------------------------ 历史 / 设备
+
+    pub fn history_list(&self) -> Vec<HistoryItem> {
+        self.history.lock().unwrap().list()
+    }
+
+    pub fn clear_history(&self) {
+        self.history.lock().unwrap().clear();
+    }
+
+    pub fn remove_history(&self, uid: &str) {
+        self.history.lock().unwrap().remove(uid);
+    }
+
+    pub fn device_list(&self) -> Vec<Device> {
+        self.devices.lock().unwrap().list()
+    }
+
+    pub fn remove_device(&self, id: &str) -> bool {
+        self.devices.lock().unwrap().remove(id)
+    }
+
+    pub fn device_count(&self) -> usize {
+        self.devices.lock().unwrap().list().len()
+    }
+
+    // ------------------------------------------------------------ 暂停
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+        log::info!(target: "shunyu", "[state] paused={paused}");
+    }
+
+    pub fn toggle_paused(&self) -> bool {
+        let p = !self.paused();
+        self.set_paused(p);
+        p
+    }
+
+    // ------------------------------------------------------------ 待发送
+
+    fn add_pending(&self, uid: &str, text: &str) {
+        let mut p = self.pending.lock().unwrap();
+        p.insert(uid.to_string(), Pending { text: text.to_string(), ts: now_ts() });
+    }
+
+    fn pop_pending_text(&self, uid: &str) -> Option<String> {
+        self.pending.lock().unwrap().remove(uid).map(|p| p.text)
+    }
+
+    fn gc_pending(&self) {
+        let now = now_ts();
+        let mut p = self.pending.lock().unwrap();
+        p.retain(|_, v| now - v.ts <= PENDING_TTL);
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+
+    #[cfg(test)]
+    pub fn process_lock_guard_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.process_lock.lock().unwrap()
+    }
+
+    // ------------------------------------------------------------ 注入
+
+    pub fn do_inject(&self, text: &str) -> Value {
+        let cfg = self.config.read().unwrap().clone();
+        if cfg.dry_run {
+            return json!({"ok": true, "method": "dry_run"});
+        }
+        let method = match cfg.paste_method.as_str() {
+            "clipboard" => "clipboard",
+            "direct" => "direct",
+            _ => "clipboard",
+        };
+        let info = inject::inject_text(
+            text,
+            method,
+            cfg.restore_clipboard,
+            cfg.restore_delay_ms,
+            cfg.clipboard_smart_restore,
+        );
+        if info.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            log::warn!(
+                target: "shunyu",
+                "[inject] 失败 method={} error={} detail={} fg={}",
+                info.get("method").and_then(|v| v.as_str()).unwrap_or(""),
+                info.get("error").and_then(|v| v.as_str()).unwrap_or(""),
+                info.get("detail").and_then(|v| v.as_str()).unwrap_or(""),
+                info.get("foreground").cloned().unwrap_or(Value::Null)
+            );
+        }
+        info
+    }
+
+    fn public_inject(info: &Value) -> Value {
+        let keys = [
+            "ok", "method", "error", "detail", "message", "fallback_reason", "restored_clipboard",
+            "clipboard_restore_skipped", "clipboard_fallback", "foreground_elevated",
+        ];
+        let mut out = serde_json::Map::new();
+        if let Some(obj) = info.as_object() {
+            for k in keys {
+                if let Some(v) = obj.get(k) {
+                    out.insert(k.to_string(), v.clone());
+                }
+            }
+        }
+        Value::Object(out)
+    }
+
+    // ------------------------------------------------------------ 协议
+
+    pub fn health(&self) -> Value {
+        let cfg = self.config.read().unwrap().clone();
+        let (load_ms, warmup_ms) = self.model_metrics();
+        let (ready, error) = {
+            let st = self.model.lock().unwrap();
+            (st.ready, st.error.clone())
+        };
+        json!({
+            "ok": true,
+            "version": VERSION,
+            "model": "sensevoice-small-int8",
+            "model_load_ms": (load_ms * 10.0).round() / 10.0,
+            "model_warmup_ms": (warmup_ms * 10.0).round() / 10.0,
+            "model_ready": ready,
+            "model_error": error,
+            "paused": self.paused(),
+            "pc_name": cfg.pc_name,
+            "max_seconds": cfg.max_audio_seconds,
+            "default_mode": cfg.default_mode,
+            "dry_run": cfg.dry_run,
+            "templates": self.templates_public(),
+        })
+    }
+
+    fn round1(v: f64) -> f64 {
+        (v * 10.0).round() / 10.0
+    }
+
+    fn round2(v: f64) -> f64 {
+        (v * 100.0).round() / 100.0
+    }
+
+    pub fn process_utterance(
+        &self,
+        mode: &str,
+        auto_send: bool,
+        template: Option<&str>,
+        body: &[u8],
+    ) -> Result<Value, ApiError> {
+        let cfg = self.config.read().unwrap().clone();
+        if body.is_empty() {
+            return Err(ApiError::new(422, "invalid_audio", "未收到音频数据"));
+        }
+        if body.len() > cfg.max_audio_bytes {
+            return Err(ApiError::new(
+                413,
+                "audio_too_large",
+                format!("音频文件过大（上限 {} 字节）", cfg.max_audio_bytes),
+            ));
+        }
+        let _guard = match self.process_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
+        };
+        let Some(asr) = self.asr_engine() else {
+            return Err(ApiError::new(503, "model_failed", "电脑端语音模型不可用，请查看电脑端日志"));
+        };
+        let t_start = Instant::now();
+        let asr_res = match asr.transcribe(body, cfg.max_audio_seconds) {
+            Ok(r) => r,
+            Err(AudioError(msg)) => return Err(ApiError::new(422, "invalid_audio", msg)),
+        };
+        let t_after_asr = Instant::now();
+        let raw_text = asr_res.text.trim().to_string();
+        let rules = self.effective_rules();
+        let cleaned = clean_text(&raw_text, mode, &rules, template);
+        let text = cleaned.text.clone();
+        let clean_ms = t_after_asr.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        let timings = json!({
+            "audio_ms": Self::round1(asr_res.duration_ms),
+            "asr_ms": Self::round1(asr_res.asr_ms),
+            "clean_ms": Self::round2(clean_ms),
+            "total_ms": Self::round1(total_ms),
+        });
+        if raw_text.is_empty() || text.is_empty() {
+            let msg = if raw_text.is_empty() { "未识别到有效语音" } else { "整理后没有可发送的文本，请重说" };
+            let mut err = ApiError::new(422, "empty_text", msg);
+            err.timings = Some(timings);
+            return Err(err);
+        }
+        let uid = format!(
+            "u_{}_{}",
+            Local::now().format("%Y%m%d_%H%M%S"),
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        );
+        let mut sent = false;
+        let mut inject_info: Option<Value> = None;
+        let mut message: Option<String> = None;
+        if auto_send {
+            let info = self.do_inject(&text);
+            sent = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
+            if sent {
+                self.history.lock().unwrap().add(&uid, &text, mode, true);
+            } else {
+                self.add_pending(&uid, &text);
+                self.history.lock().unwrap().add(&uid, &text, mode, false);
+                let detail = info
+                    .get("detail")
+                    .or_else(|| info.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let mut m = if detail.is_empty() {
+                    "自动粘贴失败，文本已暂存，可在手机上复制或重试".to_string()
+                } else {
+                    format!("自动粘贴失败：{detail}")
+                };
+                if info.get("clipboard_fallback").and_then(|v| v.as_bool()) == Some(true) {
+                    m.push_str("（文本已保留在电脑剪贴板）");
+                }
+                message = Some(m);
+            }
+            inject_info = Some(info);
+        } else {
+            self.add_pending(&uid, &text);
+            self.history.lock().unwrap().add(&uid, &text, mode, false);
+        }
+        self.gc_pending();
+
+        let mut resp = json!({
+            "ok": true,
+            "id": uid,
+            "raw_text": raw_text,
+            "text": text,
+            "mode": mode,
+            "auto_send": auto_send,
+            "sent": sent,
+            "timings": timings,
+            "changes": cleaned.changes,
+        });
+        if !cleaned.template.is_empty() {
+            resp["template"] = json!(cleaned.template);
+        }
+        if let Some(info) = &inject_info {
+            resp["inject"] = Self::public_inject(info);
+        }
+        if let Some(m) = message {
+            resp["message"] = json!(m);
+        }
+        log::info!(
+            target: "shunyu",
+            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s asr={:.1}ms clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
+            resp["id"].as_str().unwrap_or(""),
+            mode,
+            if cleaned.template.is_empty() { "-" } else { cleaned.template.as_str() },
+            auto_send,
+            asr_res.duration_ms / 1000.0,
+            asr_res.asr_ms,
+            clean_ms,
+            total_ms,
+            sent,
+            inject::get_foreground_title()
+        );
+        Ok(resp)
+    }
+
+    pub fn process_commit(&self, id: &str) -> Result<Value, ApiError> {
+        let _guard = match self.process_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
+        };
+        self.gc_pending();
+        let Some(text) = self.pop_pending_text(id) else {
+            return Err(ApiError::new(410, "expired", "待发送内容已过期或不存在"));
+        };
+        let info = self.do_inject(&text);
+        let sent = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
+        if sent {
+            self.history.lock().unwrap().mark_sent(id, true);
+        } else {
+            self.add_pending(id, &text);
+        }
+        let mut resp = json!({
+            "ok": true, "id": id, "sent": sent, "inject": Self::public_inject(&info)
+        });
+        if !sent {
+            let detail = info
+                .get("detail")
+                .or_else(|| info.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("请检查焦点窗口或手动 Ctrl+V");
+            resp["message"] = json!(format!("粘贴失败：{detail}（内容已暂存，可重试）"));
+        }
+        log::info!(
+            target: "shunyu",
+            "[commit] id={} sent={} method={}",
+            id,
+            sent,
+            info.get("method").and_then(|v| v.as_str()).unwrap_or("")
+        );
+        Ok(resp)
+    }
+
+    pub fn process_cancel(&self, id: &str) -> Value {
+        let found = self.pop_pending_text(id).is_some();
+        self.history.lock().unwrap().remove(id);
+        json!({"ok": true, "id": id, "cancelled": true, "found": found})
+    }
+}

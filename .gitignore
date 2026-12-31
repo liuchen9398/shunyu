@@ -34,3 +34,8 @@ xcuserdata/
 Thumbs.db
 .vscode/
 .idea/
+
+# ---- Rust 原生客户端（Cargo 构建产物 / 本地 exe，不入库） ----
+pc-rust/target/
+pc-rust/dist/
+pc-rust/*.log

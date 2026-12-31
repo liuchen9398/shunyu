@@ -1,0 +1,112 @@
+# 瞬语 — Windows 原生客户端（Rust，`0.4.0-native`）
+
+> 阶段 2.1：用 **Rust + egui/eframe** 重写的原生 Windows 桌面客户端，替代 Python 托盘版作为当前主客户端。
+> 与 iOS「瞬语」`0.3.0` 的 `0.3.x-m2` HTTP 协议完全兼容；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对、iOS 端不用改**。
+
+## 特点
+
+- **单文件 exe**：`dist\Shunyu.exe`（约 29.6 MB，静态链接 sherpa-onnx/onnxruntime，运行不依赖 Python / .NET / 安装包）。
+- **快速启动**：启动即显示 HTTP 服务与原生窗口/托盘图标，模型在后台线程加载（图标状态点琥珀色 → 就绪变绿）；启动期间的识别请求会等待模型就绪（最多 30 秒）而不是直接失败。
+- **Win11 Fluent 风格原生界面**（egui 自绘，GPU 加速）：
+  - 单窗口 + 左侧导航：**概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置**
+  - 跟随系统深浅色与系统强调色（`AppsUseLightTheme` / `AccentColor`，每 1.5 秒检测一次变化）
+  - 系统微软雅黑中文字体、DWM 暗色标题栏与 Win11 圆角窗口、卡片/按钮/输入框/下拉/复选框统一主题
+  - 配对页：网卡友好名（`以太网 / WLAN`，自动映射 GUID）、推荐排序、二维码、Token 显示/复制/重置、已配对设备移除、防火墙状态/一键添加
+  - 词典页：词条列表、增改删、保存并生效（只替换 `rules.yaml` 的 `dictionary:` 段并保留注释）、重新读取、打开文件
+  - 历史页：保留开关、20 条列表、逐条复制、清空（确认）
+  - 设置页：监听地址/端口、粘贴方式、恢复剪贴板/延迟、智能恢复、整理强度、保留历史、线程数、模型预热、开机自启、全局快捷键、防火墙、诊断导出、退出
+- **原生系统托盘**（`tray-icon` + `muda`，独立 Win32 消息线程）：
+  - 状态点：绿=服务中 / 灰=已暂停 / 琥珀=正在加载模型 / 红=异常（服务启动失败或模型加载失败）
+  - 菜单：打开主窗口、暂停接收（`Ctrl+Alt+Space`，勾选）、最近历史（N 条新）、配对新设备…、词典与热词…、设置…、导出诊断日志…、打开日志目录、开机自启（勾选）、退出
+  - 左键单击/双击托盘图标打开主窗口；**关闭主窗口 = 隐藏到托盘**，托盘「退出」才真正退出；`--minimized` 启动时只显示托盘
+  - 单实例（与 Python 版共用 `Local\ShunyuTrayMutex`）：再次启动会唤起已有窗口
+- **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收（可在设置里关闭）
+- **自动粘贴**：剪贴板 + Ctrl+V（智能恢复：仅当剪贴板仍是本次文本才恢复），失败回退 SendInput Unicode 逐字；失败诊断（管理员目标窗口 `elevated_target` / `sendinput_failed`、前台进程、文本保留在剪贴板）
+- **规则整理**：Rust 移植自 Python M2 版本（口头禅、重复合并、保护词、语音口令 `换行 / 新段落 / 删除上一句`、词典纠错、场景模板、中英空格、异常语种字符清理、句末句号、长度回退），正则带缓存（规则整理约 **2 ms**）；`rules.yaml` 缺失自动生成、旧版自动补齐、词典写回保留注释
+- **模型**：SenseVoiceSmall int8（sherpa-onnx 官方 Rust API `sherpa-onnx = 2.0.4`，静态链接）；预热（0.5 s 静音解码）默认开启
+- **诊断导出**：桌面生成 `shunyu-diag-YYYYMMDD-HHMMSS.zip`（脱敏 `summary.txt` + 轮转日志；不含 Token/历史文本/设备 ID/词典原文）
+- **其他**：开机自启（HKCU Run，可自动把旧 pythonw 自启项更新为当前 exe）、防火墙检测/提权添加、日志轮转（2 MB × 3）、配置兼容读取并补全 M2 新字段
+
+## 运行
+
+```powershell
+# 直接运行（当前已在本机运行）
+D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
+
+# 只显示托盘不弹窗口（自启用）
+.\dist\Shunyu.exe --minimized
+```
+
+- 数据目录：`%APPDATA%\shunyu`（与 Python 版共用）：`config.json`、`rules.yaml`、`history.json`、`devices.json`、`logs\shunyu.log`。
+- 模型目录来自 `config.json` 的 `model_dir`（本机为 `pc\models\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`）；若未配置则依次查找 `exe目录\models\…`、上级、上上级及项目 `pc\models\…`。
+- 从 Python 版切换：先结束 `pythonw run_tray.py` / `python run_tray.py` 进程，再启动 `Shunyu.exe`（两者互斥，端口/Token/数据不变）。
+- 回退到 Python 版：托盘退出或结束 `Shunyu.exe`，再运行 `pc\run_tray.ps1`。
+
+## 构建（开发者）
+
+环境：Rust stable（本机 1.97）+ MSVC 工具链（VS Build Tools + Windows SDK，本机 `G:\vs-buildtools`）。
+
+```powershell
+cd "D:\Claude project\shunyu\pc-rust"
+
+# 测试（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）
+cargo test
+
+# 发布构建（thin LTO + strip；首次构建 sherpa-onnx crate 会从 GitHub Releases 下载官方静态库）
+cargo build --release
+Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
+```
+
+- 当前产物：`dist\Shunyu.exe`，29,613,056 字节，SHA-256 `9cd6780a8ee6bcc32755011d83e15bb028f53db21e7a78d5367cc7ac07255da4`（`target/`、`dist/` 已 gitignore，可随时重建）。
+- 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
+
+## HTTP 协议（兼容 `0.3.x-m2` 手机端）
+
+基址 `http://<ip>:17890`，请求头 `X-Pair-Token`（常量时间比较），可选 `X-Device-Id` / `X-Device-Name`（percent-encoded UTF-8）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | `ok/version("0.4.0-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds/default_mode/dry_run/templates` |
+| POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`；返回 `id/raw_text/text/mode/auto_send/sent/timings/changes`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`） |
+| POST | `/api/commit` | `{"id":"..."}`；120 秒内有效；失败保留待发送可重试 |
+| POST | `/api/cancel` | `{"id":"..."}`；丢弃待发送并从历史移除 |
+
+错误：`401 bad_token`、`409 busy`、`410 expired`、`413 audio_too_large`、`422 invalid_audio / empty_text / invalid_json`、`503 paused / model_loading / model_failed`。
+
+模型加载中收到 `/api/utterance` 会等待最多 30 秒（不阻塞 `/api/health` 等其他请求）；加载失败返回 503 `model_failed`。
+
+## 目录
+
+```
+pc-rust/
+├─ Cargo.toml / Cargo.lock
+├─ README.md
+├─ dist/Shunyu.exe          最新发布 exe（gitignore，本地生成）
+└─ src/
+   ├─ main.rs               入口：日志 → 单实例 → 配置 → Runtime（后台模型）→ HTTP → UI+托盘
+   ├─ config.rs             Config（与 Python 字段/默认/校验兼容）、路径、本机 IP（友好网卡名）
+   ├─ logger.rs             轮转日志（2MB × 3）
+   ├─ rules.rs              rules.yaml 默认模板/解析、旧版升级、词典读写（保留注释）
+   ├─ text.rs               规则整理引擎（含 18 个单元测试）
+   ├─ asr.rs                SenseVoice（sherpa-onnx）封装 + WAV 解析 + 预热（2 个测试）
+   ├─ store.rs              HistoryStore（20 条）/ DeviceStore
+   ├─ inject.rs             Win32 剪贴板 + SendInput + 智能恢复 + 失败诊断
+   ├─ runtime.rs            共享运行时 + 协议处理（utterance/commit/cancel/health）
+   ├─ server.rs             axum HTTP 服务（含 8 个集成测试，真实 TCP + HTTP）
+   ├─ theme.rs              系统深浅色/强调色、微软雅黑字体、Fluent 视觉、DWM 标题栏
+   ├─ tray.rs               独立线程托盘（图标状态点、菜单、未读、动作）+ 共享 UI 状态
+   ├─ ui.rs                 egui 原生界面（5 个页面 + 确认弹窗 + Toast）
+   ├─ diag.rs               诊断 zip 导出（脱敏）
+   ├─ autostart.rs          开机自启（HKCU Run）
+   ├─ firewall.rs           防火墙检测/提权添加
+   └─ single_instance.rs    互斥量 + 唤起已有窗口
+```
+
+## 已知限制 / 待人工确认
+
+- 托盘菜单点击、托盘左键打开窗口、`--minimized` 启动、管理员窗口粘贴失败提示这几条代码路径已实现，但自动化未模拟真实鼠标点击托盘菜单；建议人工点一次确认。
+- exe 未嵌入文件图标/版本资源（窗口与托盘图标已内嵌；资源管理器里 exe 显示默认图标）；后续可用 `winres`/rc 补上。
+- 单文件未签名，首次运行可能触发 SmartScreen；模型不内嵌，需保留模型目录（或修改 `config.json` 的 `model_dir`）。
+- 监听地址/端口/线程数/预热修改保存后需重启 `Shunyu.exe` 生效（界面会提示）；全局快捷键固定 `Ctrl+Alt+Space`（可开关）。
+- 场景模板/更多口令仍通过编辑 `rules.yaml` + 「重新加载规则」配置；词典有可视化界面。
+- 依赖 GPU/OpenGL（egui glow 后端）；极端无 OpenGL 驱动的远程桌面环境可能无法渲染界面。

@@ -1,0 +1,1493 @@
+//! 原生桌面界面（egui/eframe，Win11 Fluent 风格）：单窗口 + 左侧导航，跟随系统深浅色与强调色。
+
+use crate::autostart;
+use crate::config::{self, Config, VERSION};
+use crate::diag::export_diagnostics;
+use crate::rules::{self, DictItem};
+use crate::runtime::Runtime;
+use crate::store::{HistoryItem, now_ts};
+use crate::theme::{self, Palette};
+use crate::tray::{Pane, SharedUi};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea,
+    Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
+};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+enum BgMsg {
+    FwExists(bool),
+    FwAdd(bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    ResetToken,
+    ClearHistory,
+}
+
+#[derive(Clone)]
+struct SettingsForm {
+    hosts: Vec<(String, String)>,
+    host_idx: usize,
+    port: String,
+    paste_method: String,
+    restore_clipboard: bool,
+    smart_restore: bool,
+    restore_delay: String,
+    default_mode: String,
+    keep_history: bool,
+    num_threads: String,
+    warmup: bool,
+    hotkey_enabled: bool,
+    autostart: bool,
+}
+
+impl SettingsForm {
+    /// 不枚举网卡的占位表单（启动时避免阻塞；打开设置页时再调用 load 刷新）。
+    fn placeholder(cfg: &Config) -> Self {
+        let mut hosts = vec![("0.0.0.0（全部网卡，推荐）".to_string(), "0.0.0.0".to_string())];
+        if cfg.host != "0.0.0.0" {
+            hosts.push((format!("{}（当前）", cfg.host), cfg.host.clone()));
+        }
+        let host_idx = hosts.iter().position(|(_, v)| *v == cfg.host).unwrap_or(0);
+        Self {
+            hosts,
+            host_idx,
+            port: cfg.port.to_string(),
+            paste_method: cfg.paste_method.clone(),
+            restore_clipboard: cfg.restore_clipboard,
+            smart_restore: cfg.clipboard_smart_restore,
+            restore_delay: cfg.restore_delay_ms.to_string(),
+            default_mode: cfg.default_mode.clone(),
+            keep_history: cfg.keep_history,
+            num_threads: cfg.num_threads.to_string(),
+            warmup: cfg.warmup,
+            hotkey_enabled: cfg.hotkey_enabled,
+            autostart: autostart::is_enabled(),
+        }
+    }
+
+    fn load(cfg: &Config) -> Self {
+        let mut hosts: Vec<(String, String)> = vec![("0.0.0.0（全部网卡，推荐）".to_string(), "0.0.0.0".to_string())];
+        for it in config::list_local_ips() {
+            hosts.push((format!("{}（{}）", it.ip, it.adapter), it.ip));
+        }
+        if !hosts.iter().any(|(_, v)| *v == cfg.host) {
+            hosts.push((format!("{}（当前）", cfg.host), cfg.host.clone()));
+        }
+        let host_idx = hosts.iter().position(|(_, v)| *v == cfg.host).unwrap_or(0);
+        Self {
+            hosts,
+            host_idx,
+            port: cfg.port.to_string(),
+            paste_method: cfg.paste_method.clone(),
+            restore_clipboard: cfg.restore_clipboard,
+            smart_restore: cfg.clipboard_smart_restore,
+            restore_delay: cfg.restore_delay_ms.to_string(),
+            default_mode: cfg.default_mode.clone(),
+            keep_history: cfg.keep_history,
+            num_threads: cfg.num_threads.to_string(),
+            warmup: cfg.warmup,
+            hotkey_enabled: cfg.hotkey_enabled,
+            autostart: autostart::is_enabled(),
+        }
+    }
+
+    fn build(&self, base: &Config) -> Result<Config, String> {
+        let port: u16 = self
+            .port
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| (1..=65535).contains(p))
+            .ok_or("端口需为 1–65535 的整数")?;
+        let delay: u32 = self
+            .restore_delay
+            .trim()
+            .parse()
+            .ok()
+            .filter(|d| *d <= 5000)
+            .ok_or("恢复延迟需为 0–5000 的整数（毫秒）")?;
+        let threads: u32 = self
+            .num_threads
+            .trim()
+            .parse()
+            .ok()
+            .filter(|t| (1..=16).contains(t))
+            .ok_or("识别线程数需为 1–16 的整数")?;
+        let mut cfg = base.clone();
+        cfg.host = self.hosts.get(self.host_idx).map(|(_, v)| v.clone()).unwrap_or_else(|| "0.0.0.0".to_string());
+        cfg.port = port;
+        cfg.paste_method = self.paste_method.clone();
+        cfg.restore_clipboard = self.restore_clipboard;
+        cfg.clipboard_smart_restore = self.smart_restore;
+        cfg.restore_delay_ms = delay;
+        cfg.default_mode = self.default_mode.clone();
+        cfg.keep_history = self.keep_history;
+        cfg.num_threads = threads;
+        cfg.warmup = self.warmup;
+        cfg.hotkey_enabled = self.hotkey_enabled;
+        Ok(cfg)
+    }
+}
+
+fn fmt_ts(ts: f64) -> String {
+    if ts <= 0.0 {
+        return "—".to_string();
+    }
+    chrono::DateTime::from_timestamp(ts as i64, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+fn shell_open(path: &Path) {
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
+// ---------------------------------------------------------------- 通用控件
+
+fn card<R>(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui, &Palette) -> R) -> R {
+    Frame::new()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui, pal)
+        })
+        .inner
+}
+
+fn section_label(ui: &mut Ui, pal: &Palette, title: &str) {
+    ui.label(RichText::new(title).color(pal.muted).size(12.5).strong());
+    ui.add_space(2.0);
+}
+
+fn heading(ui: &mut Ui, pal: &Palette, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).color(pal.text).size(25.0).strong());
+    ui.add_space(2.0);
+    ui.add(Label::new(RichText::new(subtitle).color(pal.muted).size(13.0)).wrap());
+    ui.add_space(10.0);
+}
+
+fn pill(ui: &mut Ui, text: &str, color: Color32) {
+    Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).size(11.5).strong());
+        });
+}
+
+fn primary_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = pal.accent;
+        v.widgets.inactive.bg_fill = pal.accent;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.weak_bg_fill = pal.accent_hover;
+        v.widgets.hovered.bg_fill = pal.accent_hover;
+        v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.active.weak_bg_fill = pal.accent_hover;
+        v.widgets.active.bg_fill = pal.accent_hover;
+        v.widgets.active.bg_stroke = Stroke::NONE;
+        ui.add(egui::Button::new(RichText::new(text).color(pal.on_accent).strong().size(14.0)))
+    })
+    .inner
+}
+
+fn secondary_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = pal.control;
+        v.widgets.inactive.bg_fill = pal.control;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+        ui.add(egui::Button::new(RichText::new(text).color(pal.text).size(13.5)))
+    })
+    .inner
+}
+
+fn danger_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let bg = pal.red.gamma_multiply(0.14);
+        let bg_h = pal.red.gamma_multiply(0.24);
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = bg;
+        v.widgets.inactive.bg_fill = bg;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.red.gamma_multiply(0.45));
+        v.widgets.hovered.weak_bg_fill = bg_h;
+        v.widgets.hovered.bg_fill = bg_h;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.red.gamma_multiply(0.7));
+        v.widgets.active.weak_bg_fill = bg_h;
+        v.widgets.active.bg_fill = bg_h;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, pal.red);
+        ui.add(egui::Button::new(RichText::new(text).color(pal.red).size(13.5)))
+    })
+    .inner
+}
+
+fn toggle_row(ui: &mut Ui, pal: &Palette, label: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if ui.checkbox(value, "").changed() {
+            changed = true;
+        }
+        ui.label(RichText::new(label).color(pal.text).size(14.0));
+    });
+    changed
+}
+
+// ---------------------------------------------------------------- 应用
+
+pub struct ShunyuApp {
+    rt: Arc<Runtime>,
+    shared: Arc<SharedUi>,
+    tray_thread: Option<std::thread::JoinHandle<()>>,
+    hwnd: isize,
+    pane: Pane,
+    palette: Palette,
+    theme_checked: Instant,
+    confirm: Option<Confirm>,
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    hotkey: HotKey,
+    hotkey_registered: bool,
+    hotkey_last_want: Option<bool>,
+    // 配对
+    ips: Vec<config::LocalIp>,
+    ip_idx: usize,
+    qr_cache: Option<(String, TextureHandle)>,
+    token_shown: bool,
+    // 词典
+    dict_loaded: bool,
+    dict_items: Vec<DictItem>,
+    dict_from: String,
+    dict_to: String,
+    dict_selected: Option<usize>,
+    dict_msg: Option<(String, bool)>,
+    // 设置
+    settings: SettingsForm,
+    settings_loaded: bool,
+    settings_msg: Option<(String, bool)>,
+    // 后台任务
+    bg_tx: Sender<BgMsg>,
+    bg_rx: Receiver<BgMsg>,
+    fw_exists: Option<bool>,
+    fw_busy: bool,
+    fw_port: u16,
+    // 退出
+    exiting: bool,
+}
+
+impl ShunyuApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, rt: Arc<Runtime>, shared: Arc<SharedUi>) -> Self {
+        let palette = Palette::detect();
+        theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, &palette);
+        let mut hwnd = 0isize;
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::Win32(w) = handle.as_raw() {
+                hwnd = w.hwnd.get();
+                theme::apply_titlebar(hwnd, palette.light);
+            }
+        }
+        // 托盘线程（独立 Win32 消息循环；窗口隐藏后仍可操作）
+        let tray_thread = Some(crate::tray::spawn_tray(rt.clone(), shared.clone(), cc.egui_ctx.clone()));
+
+        // 全局快捷键
+        let hotkey_manager = GlobalHotKeyManager::new().ok();
+        let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+        let mut hotkey_registered = false;
+        let hotkey_enabled_initial = rt.config().hotkey_enabled;
+        if hotkey_enabled_initial {
+            if let Some(m) = &hotkey_manager {
+                if m.register(hotkey).is_ok() {
+                    hotkey_registered = true;
+                    log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+Space");
+                } else {
+                    log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）");
+                }
+            }
+        }
+        // 防火墙检查
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
+        let fw_port = rt.config().port;
+        {
+            let tx = bg_tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(fw_port)));
+            });
+        }
+        let cfg = rt.config();
+        let settings = SettingsForm::placeholder(&cfg);
+        Self {
+            rt,
+            shared,
+            tray_thread,
+            hwnd,
+            pane: Pane::Overview,
+            palette,
+            theme_checked: Instant::now(),
+            confirm: None,
+            hotkey_manager,
+            hotkey,
+            hotkey_registered,
+            hotkey_last_want: Some(hotkey_enabled_initial),
+            ips: Vec::new(),
+            ip_idx: 0,
+            qr_cache: None,
+            token_shown: false,
+            dict_loaded: false,
+            dict_items: Vec::new(),
+            dict_from: String::new(),
+            dict_to: String::new(),
+            dict_selected: None,
+            dict_msg: None,
+            settings,
+            settings_loaded: false,
+            settings_msg: None,
+            bg_tx,
+            bg_rx,
+            fw_exists: None,
+            fw_busy: false,
+            fw_port,
+            exiting: false,
+        }
+    }
+
+    fn notify(&self, msg: impl Into<String>) {
+        self.shared.set_toast(msg);
+    }
+
+    fn set_pane(&mut self, pane: Pane) {
+        self.pane = pane;
+        if pane == Pane::History {
+            if let Ok(mut s) = self.shared.seen_ts.lock() {
+                *s = now_ts();
+            }
+        }
+        if pane == Pane::Pairing && self.ips.is_empty() {
+            self.refresh_ips();
+        }
+        if pane == Pane::Settings {
+            if let Ok(cfg) = Ok::<_, ()>(self.rt.config()) {
+                if !self.settings_loaded {
+                    self.settings = SettingsForm::load(&cfg);
+                    self.settings_loaded = true;
+                }
+            }
+        }
+    }
+
+    fn refresh_ips(&mut self) {
+        self.ips = config::list_local_ips();
+        if self.ip_idx >= self.ips.len() {
+            self.ip_idx = 0;
+        }
+        self.qr_cache = None;
+    }
+
+    fn pair_uri(&self, cfg: &Config) -> String {
+        let Some(ip) = self.ips.get(self.ip_idx).map(|x| x.ip.as_str()) else {
+            return String::new();
+        };
+        use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+        const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+        let enc = |s: &str| percent_encoding::utf8_percent_encode(s, QUERY).to_string();
+        format!(
+            "shunyu://pair?host={}&port={}&token={}&name={}",
+            enc(ip),
+            cfg.port,
+            enc(&cfg.token),
+            enc(&cfg.pc_name)
+        )
+    }
+
+    fn ensure_qr(&mut self, ctx: &egui::Context, uri: &str) {
+        if uri.is_empty() {
+            self.qr_cache = None;
+            return;
+        }
+        if let Some((key, _)) = &self.qr_cache {
+            if key == uri {
+                return;
+            }
+        }
+        let Ok(code) = qrcode::QrCode::new(uri.as_bytes()) else {
+            self.qr_cache = None;
+            return;
+        };
+        let w = code.width();
+        let colors = code.to_colors();
+        let scale = 4usize;
+        let dim = w * scale;
+        let bg = [251u8, 247, 234];
+        let fg = [28u8, 28, 28];
+        let mut rgb = vec![0u8; dim * dim * 3];
+        for y in 0..w {
+            for x in 0..w {
+                let dark = colors[y * w + x] == qrcode::Color::Dark;
+                let c = if dark { &fg } else { &bg };
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = (y * scale + dy) * dim + (x * scale + dx);
+                        rgb[px * 3..px * 3 + 3].copy_from_slice(c);
+                    }
+                }
+            }
+        }
+        let img = egui::ColorImage::from_rgb([dim, dim], &rgb);
+        let tex = ctx.load_texture(format!("qr-{}", uri.len()), img, TextureOptions::NEAREST);
+        self.qr_cache = Some((uri.to_string(), tex));
+    }
+
+    fn load_dictionary(&mut self) {
+        self.dict_items = rules::read_dictionary(&self.rt.rules_file);
+        self.dict_selected = None;
+        self.dict_loaded = true;
+    }
+
+    fn dict_add_or_update(&mut self) {
+        let src = self.dict_from.trim().to_string();
+        let dst = self.dict_to.trim().to_string();
+        if src.is_empty() {
+            self.dict_msg = Some(("请填写“原词”（识别结果里出现的写法）".to_string(), false));
+            return;
+        }
+        if dst.is_empty() {
+            self.dict_msg = Some(("请填写“替换为”的写法".to_string(), false));
+            return;
+        }
+        if let Some(it) = self.dict_items.iter_mut().find(|it| it.from == src) {
+            it.to = dst;
+        } else {
+            self.dict_items.push(DictItem { from: src.clone(), to: dst });
+        }
+        self.dict_selected = self.dict_items.iter().position(|it| it.from == src);
+        self.dict_msg = Some((format!("已加入列表（{} 条），点“保存并生效”写入 rules.yaml", self.dict_items.len()), true));
+    }
+
+    fn dict_delete(&mut self) {
+        let Some(idx) = self.dict_selected else {
+            self.dict_msg = Some(("请先在列表里选择一条词条".to_string(), false));
+            return;
+        };
+        if idx < self.dict_items.len() {
+            let removed = self.dict_items.remove(idx);
+            self.dict_selected = None;
+            self.dict_from.clear();
+            self.dict_to.clear();
+            self.dict_msg = Some((format!("已从列表移除「{}」，点“保存并生效”写入文件", removed.from), false));
+        }
+    }
+
+    fn dict_save(&mut self) {
+        match rules::update_dictionary(&self.rt.rules_file, &self.dict_items) {
+            Ok(clean) => {
+                self.dict_items = clean;
+                self.rt.reload_rules();
+                self.dict_selected = None;
+                self.dict_msg = Some((format!("已保存并生效（{} 条）；手机端下次说话即可用", self.dict_items.len()), true));
+            }
+            Err(e) => {
+                self.dict_msg = Some((format!("保存失败：{e}"), false));
+            }
+        }
+    }
+
+    fn settings_save(&mut self) {
+        let base = self.rt.config();
+        let old_host = base.host.clone();
+        let old_port = base.port;
+        let old_threads = base.num_threads;
+        let old_warmup = base.warmup;
+        let want_autostart = self.settings.autostart;
+        match self.settings.build(&base) {
+            Err(e) => self.settings_msg = Some((e.to_string(), false)),
+            Ok(cfg) => match self.rt.apply_config(cfg.clone()) {
+                Err(e) => self.settings_msg = Some((format!("保存失败：{e}"), false)),
+                Ok(_) => {
+                    autostart::set_enabled(want_autostart);
+                    let mut notes: Vec<&str> = Vec::new();
+                    if cfg.host != old_host || cfg.port != old_port {
+                        notes.push("监听地址/端口修改需重启客户端后生效");
+                    }
+                    if cfg.num_threads != old_threads || cfg.warmup != old_warmup {
+                        notes.push("线程/预热修改需重启客户端后生效");
+                    }
+                    if notes.is_empty() {
+                        self.settings_msg = Some(("设置已保存".to_string(), true));
+                    } else {
+                        self.settings_msg = Some((format!("设置已保存；{}", notes.join("；")), false));
+                    }
+                }
+            },
+        }
+    }
+
+    fn start_add_firewall(&mut self) {
+        if self.fw_busy {
+            return;
+        }
+        self.fw_busy = true;
+        let tx = self.bg_tx.clone();
+        let port = self.fw_port;
+        std::thread::spawn(move || {
+            let ok = crate::firewall::add_firewall_rule(port);
+            let _ = tx.send(BgMsg::FwAdd(ok));
+            let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(port)));
+        });
+    }
+
+    fn export_diag(&self) {
+        match export_diagnostics(&self.rt, None) {
+            Ok(path) => {
+                self.notify(format!("诊断日志已导出：{}", path.display()));
+                let _ = std::process::Command::new("explorer")
+                    .arg(format!("/select,{}", path.display()))
+                    .spawn();
+            }
+            Err(e) => self.notify(format!("导出失败：{e}")),
+        }
+    }
+
+    fn open_logs(&self) {
+        let dir = self.rt.data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        shell_open(&dir);
+    }
+
+    // ------------------------------------------------------------ 后台事件 / 快捷键 / 主题
+
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                BgMsg::FwExists(v) => self.fw_exists = Some(v),
+                BgMsg::FwAdd(ok) => {
+                    self.fw_busy = false;
+                    if ok {
+                        self.notify("防火墙规则已就绪");
+                    } else {
+                        self.notify("未添加成功（可能取消了管理员确认）");
+                    }
+                }
+            }
+        }
+        // 全局快捷键
+        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+            if ev.id() == self.hotkey.id() && ev.state() == HotKeyState::Pressed && self.rt.config().hotkey_enabled {
+                self.rt.toggle_paused();
+                self.notify(if self.rt.paused() { "已暂停接收（Ctrl+Alt+Space 恢复）" } else { "已恢复接收" });
+                ctx.request_repaint();
+            }
+        }
+        let want_hotkey = self.rt.config().hotkey_enabled;
+        if self.hotkey_last_want != Some(want_hotkey) {
+            self.hotkey_last_want = Some(want_hotkey);
+            if let Some(m) = &self.hotkey_manager {
+                if want_hotkey {
+                    match m.register(self.hotkey) {
+                        Ok(_) => {
+                            self.hotkey_registered = true;
+                            log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+Space");
+                        }
+                        Err(e) => {
+                            self.hotkey_registered = false;
+                            log::warn!(target: "shunyu", "[hotkey] 注册失败: {e}");
+                        }
+                    }
+                } else {
+                    let _ = m.unregister(self.hotkey);
+                    self.hotkey_registered = false;
+                    log::info!(target: "shunyu", "[hotkey] 全局快捷键已注销");
+                }
+            }
+        }
+        // 托盘请求切换页面
+        let requested = self.shared.requested_pane.lock().ok().and_then(|mut p| p.take());
+        if let Some(pane) = requested {
+            self.set_pane(pane);
+            if pane == Pane::Pairing && self.rt.config().port != self.fw_port {
+                self.fw_port = self.rt.config().port;
+            }
+        }
+        // 主题跟随系统（每 1.5 秒检查一次）
+        if self.theme_checked.elapsed() > Duration::from_millis(1500) {
+            self.theme_checked = Instant::now();
+            let pal = Palette::detect();
+            if pal != self.palette {
+                self.palette = pal;
+                theme::apply(ctx, &self.palette);
+                theme::apply_titlebar(self.hwnd, self.palette.light);
+            }
+        }
+        // 关闭窗口 → 隐藏到托盘（托盘退出时 exiting=true 才真正关闭）
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
+            if self.shared.tray_ready.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                self.exiting = true;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 侧栏
+
+    fn ui_sidebar(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        ui.add_space(4.0);
+        ui.label(RichText::new("瞬语").color(pal.text).size(22.0).strong());
+        ui.label(RichText::new(format!("SHUNYU · NATIVE  v{VERSION}")).color(pal.muted).size(10.5));
+        ui.add_space(18.0);
+        let items = [
+            (Pane::Overview, "概览"),
+            (Pane::Pairing, "配对新设备"),
+            (Pane::Dictionary, "词典与热词"),
+            (Pane::History, "历史记录"),
+            (Pane::Settings, "设置"),
+        ];
+        let mut clicked: Option<Pane> = None;
+        for (pane, label) in items {
+            let selected = self.pane == pane;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(176.0, 38.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hovered = resp.hovered();
+            let fill = if selected {
+                pal.accent.gamma_multiply(0.22)
+            } else if hovered {
+                pal.control_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            if fill != Color32::TRANSPARENT {
+                ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            }
+            if selected {
+                let bar = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0));
+                ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
+            }
+            let color = if selected { pal.accent } else { pal.text };
+            ui.painter().text(
+                rect.min + Vec2::new(15.0, rect.height() / 2.0),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(15.0),
+                color,
+            );
+            if resp.clicked() {
+                clicked = Some(pane);
+            }
+            ui.add_space(2.0);
+        }
+        if let Some(p) = clicked {
+            self.set_pane(p);
+        }
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            ui.add_space(2.0);
+            ui.label(RichText::new("局域网离线识别 · 音频不出本机").color(pal.muted).size(11.0));
+            ui.add_space(6.0);
+            let (color, text) = self.service_status();
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.0, color);
+                ui.label(RichText::new(text).color(pal.text).size(12.5));
+            });
+            ui.add_space(6.0);
+        });
+    }
+
+    fn service_status(&self) -> (Color32, String) {
+        let pal = &self.palette;
+        let port = self.rt.config().port;
+        if let Ok(st) = self.rt.server_state.lock() {
+            if st.error.is_some() {
+                return (pal.red, "服务启动失败".to_string());
+            }
+        }
+        if self.rt.model_error().is_some() {
+            return (pal.red, "模型加载失败".to_string());
+        }
+        if self.rt.paused() {
+            return (pal.amber, "已暂停接收".to_string());
+        }
+        if self.rt.model_loading() {
+            return (pal.amber, "正在加载模型…".to_string());
+        }
+        if !self.rt.model_ready() {
+            return (pal.red, "模型不可用".to_string());
+        }
+        (pal.green, format!("服务中 :{port}"))
+    }
+
+    // ------------------------------------------------------------ 页面：概览
+
+    fn ui_overview(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        let cfg = self.rt.config();
+        heading(ui, &pal, "概览", "手机按住说话 → 电脑光标处出字 · 本地识别、局域网传输");
+        let (status_color, status_text) = self.service_status();
+        let (load_ms, warmup_ms) = self.rt.model_metrics();
+        let model_ready = self.rt.model_ready();
+        let model_err = self.rt.model_error();
+        let (model_title, model_detail, model_color) = if let Some(e) = model_err {
+            ("加载失败", e, pal.red)
+        } else if self.rt.model_loading() {
+            ("正在加载…", "后台加载 SenseVoiceSmall".to_string(), pal.amber)
+        } else if model_ready {
+            ("就绪", format!("加载 {load_ms:.0} ms · 预热 {warmup_ms:.0} ms"), pal.green)
+        } else {
+            ("不可用", "请查看日志".to_string(), pal.red)
+        };
+        let server_detail = match self.rt.server_state.lock() {
+            Ok(st) if st.started => format!("监听 {}:{}", st.host, st.port),
+            Ok(st) if st.error.is_some() => st.error.clone().unwrap_or_default(),
+            _ => "正在启动 HTTP 服务…".to_string(),
+        };
+        ui.columns(3, |cols| {
+            stat_card(&mut cols[0], &pal, "服务状态", status_text.as_str(), &server_detail, status_color);
+            stat_card(&mut cols[1], &pal, "语音模型", model_title, &model_detail, model_color);
+            stat_card(&mut cols[2], &pal, "客户端", VERSION, "Rust 原生 · 单文件 exe", pal.accent);
+        });
+        ui.add_space(10.0);
+        card(ui, &pal, |ui, pal| {
+            section_label(ui, pal, "快捷操作");
+            ui.horizontal_wrapped(|ui| {
+                let pause_label = if self.rt.paused() { "恢复接收" } else { "暂停接收" };
+                if primary_button(ui, pal, pause_label).clicked() {
+                    self.rt.toggle_paused();
+                }
+                if secondary_button(ui, pal, "配对新设备…").clicked() {
+                    self.set_pane(Pane::Pairing);
+                }
+                if secondary_button(ui, pal, "词典与热词…").clicked() {
+                    self.set_pane(Pane::Dictionary);
+                }
+                if secondary_button(ui, pal, "历史记录").clicked() {
+                    self.set_pane(Pane::History);
+                }
+                if secondary_button(ui, pal, "导出诊断日志…").clicked() {
+                    self.export_diag();
+                }
+                if secondary_button(ui, pal, "打开日志目录").clicked() {
+                    self.open_logs();
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "当前整理：{} · 默认监听 {}:{} · 全局快捷键 Ctrl+Alt+Space 暂停/恢复",
+                    if cfg.default_mode == "raw" { "原样直发" } else { "轻整理" },
+                    cfg.host,
+                    cfg.port
+                ))
+                .color(pal.muted)
+                .size(12.0),
+            );
+        });
+        ui.add_space(10.0);
+        card(ui, &pal, |ui, pal| {
+            section_label(ui, pal, "最近历史");
+            let items = self.rt.history_list();
+            if items.is_empty() {
+                ui.label(RichText::new("暂无历史记录").color(pal.muted).size(13.5));
+            } else {
+                for it in items.iter().take(5) {
+                    self.history_row(ui, pal, it, true);
+                }
+            }
+        });
+    }
+
+    fn history_row(&mut self, ui: &mut Ui, pal: &Palette, it: &HistoryItem, compact: bool) {
+        ui.horizontal(|ui| {
+            pill(ui, if it.sent { "已发送" } else { "预览" }, if it.sent { pal.green } else { pal.amber });
+            ui.label(RichText::new(if it.mode == "raw" { "原样" } else { "轻整理" }).color(pal.muted).size(12.0));
+            ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, pal, "复制").clicked() {
+                    if crate::inject::set_clipboard_text(&it.text) {
+                        self.notify("已复制到剪贴板");
+                    } else {
+                        self.notify("复制失败");
+                    }
+                }
+            });
+        });
+        let shown = if it.text.chars().count() > if compact { 120 } else { 600 } {
+            let s: String = it.text.chars().take(if compact { 120 } else { 600 }).collect();
+            format!("{s}…")
+        } else {
+            it.text.clone()
+        };
+        ui.add(Label::new(RichText::new(shown.replace('\n', " ⏎ ")).color(pal.text).size(14.0)).wrap());
+        ui.add_space(4.0);
+        ui.separator();
+    }
+
+    // ------------------------------------------------------------ 页面：配对
+
+    fn firewall_widget(&mut self, ui: &mut Ui, pal: &Palette, port: u16) {
+        match self.fw_exists {
+            Some(true) => {
+                ui.label(RichText::new(format!("已放行入站端口 {port}（Windows 防火墙）")).color(pal.green).size(13.5));
+            }
+            Some(false) => {
+                ui.label(RichText::new(format!("⚠ 未检测到入站规则（TCP {port}），手机可能连不上")).color(pal.amber).size(13.5));
+                ui.add_space(4.0);
+                if self.fw_busy {
+                    ui.label(RichText::new("等待管理员确认…").color(pal.muted));
+                } else if secondary_button(ui, pal, "添加防火墙规则…").clicked() {
+                    self.start_add_firewall();
+                }
+            }
+            None => {
+                ui.label(RichText::new("正在检查防火墙规则…").color(pal.muted));
+            }
+        }
+    }
+
+    fn ui_pairing(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        heading(ui, &pal, "配对新设备", "手机打开「瞬语」扫描二维码，或按 IP / 端口 / Token 手动填写；两者需在同一 Wi‑Fi。");
+        if self.ips.is_empty() {
+            self.refresh_ips();
+        }
+        let cfg = self.rt.config();
+        let uri = self.pair_uri(&cfg);
+        self.ensure_qr(ui.ctx(), &uri);
+        let selected_ip = self.ips.get(self.ip_idx).map(|x| x.ip.clone()).unwrap_or_default();
+        ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(382.0);
+                    card(ui, &pal, |ui, pal| {
+                        section_label(ui, pal, "电脑网络");
+                        ui.horizontal(|ui| {
+                            let selected = self
+                                .ips
+                                .get(self.ip_idx)
+                                .map(|x| format!("{}  ({})", x.ip, x.adapter))
+                                .unwrap_or_else(|| "未检测到局域网 IP".to_string());
+                            egui::ComboBox::from_id_salt("pair_ip")
+                                .width(276.0)
+                                .selected_text(RichText::new(selected).color(pal.text))
+                                .show_ui(ui, |ui| {
+                                    for (i, it) in self.ips.iter().enumerate() {
+                                        let tag = if i == 0 { " · 推荐" } else if it.is_default_route { " · 当前上网" } else { "" };
+                                        let label = format!("{}  ({}{})", it.ip, it.adapter, tag);
+                                        if ui.selectable_label(i == self.ip_idx, label).clicked() {
+                                            self.ip_idx = i;
+                                        }
+                                    }
+                                });
+                            if secondary_button(ui, pal, "刷新").clicked() {
+                                self.refresh_ips();
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new("手机和电脑同一 Wi‑Fi：选有线/Wi‑Fi 网卡；手机用 USB 共享网络给电脑：选 iPhone 网卡（如 172.20.10.x）。")
+                                    .color(pal.muted)
+                                    .size(12.0),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(8.0);
+                        if let Some((_, tex)) = &self.qr_cache {
+                            ui.horizontal(|ui| {
+                                Frame::new()
+                                    .fill(Color32::from_rgb(251, 247, 234))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                                            tex.id(),
+                                            Vec2::splat(220.0),
+                                        )));
+                                    });
+                            });
+                        } else {
+                            ui.label(RichText::new("未检测到可用局域网 IP，请检查网络后点“刷新”。").color(pal.amber));
+                        }
+                        ui.add_space(4.0);
+                        if !selected_ip.is_empty() {
+                            ui.label(RichText::new(format!("地址：{selected_ip} : {}", cfg.port)).color(pal.text).size(14.0).strong());
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Token：").color(pal.muted).size(13.0));
+                            let token_text = if self.token_shown { cfg.token.clone() } else { "•".repeat(32) };
+                            ui.label(RichText::new(token_text).color(pal.text).size(12.5));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if secondary_button(ui, pal, if self.token_shown { "隐藏 Token" } else { "显示 Token" }).clicked() {
+                                self.token_shown = !self.token_shown;
+                            }
+                            if secondary_button(ui, pal, "复制 Token").clicked() {
+                                if crate::inject::set_clipboard_text(&cfg.token) {
+                                    self.notify("已复制 Token");
+                                } else {
+                                    self.notify("复制失败");
+                                }
+                            }
+                            if secondary_button(ui, pal, "复制配对链接").clicked() {
+                                if !uri.is_empty() && crate::inject::set_clipboard_text(&uri) {
+                                    self.notify("已复制配对链接");
+                                } else {
+                                    self.notify("暂无可用 IP");
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        if danger_button(ui, pal, "重置 Token…").clicked() {
+                            self.confirm = Some(Confirm::ResetToken);
+                        }
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("重置后所有已配对手机会立即失效，需要重新扫描新的二维码。").color(pal.muted).size(12.0));
+                    });
+                });
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    card(ui, &pal, |ui, pal| {
+                        section_label(ui, pal, "已配对设备");
+                        let devs = self.rt.device_list();
+                        if devs.is_empty() {
+                            ui.label(RichText::new("暂无设备（手机第一次连接后自动出现）").color(pal.muted).size(13.0));
+                        }
+                        let mut remove_id: Option<String> = None;
+                        for d in &devs {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&d.name).color(pal.text).size(14.0).strong());
+                                ui.label(RichText::new(format!("最后连接 {}", fmt_ts(d.last_seen))).color(pal.muted).size(12.0));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if secondary_button(ui, pal, "移除").clicked() {
+                                        remove_id = Some(d.id.clone());
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                        if let Some(id) = remove_id {
+                            self.rt.remove_device(&id);
+                            self.notify("已移除设备");
+                        }
+                    });
+                    ui.add_space(10.0);
+                    card(ui, &pal, |ui, pal| {
+                        section_label(ui, pal, "防火墙");
+                        self.firewall_widget(ui, pal, cfg.port);
+                    });
+                    ui.add_space(10.0);
+                    card(ui, &pal, |ui, pal| {
+                        section_label(ui, pal, "手机端怎么连");
+                        for line in [
+                            "1. 电脑端打开本页，手机与电脑连接同一个 Wi‑Fi。",
+                            "2. 手机打开「瞬语」→ 首次使用允许相机权限 → 扫描左侧二维码。",
+                            "3. 无法扫码时点“手动输入连接信息”，填上面的 IP、端口与 Token。",
+                            "4. 连上后手机状态行显示“已连接 · 电脑名”。",
+                        ] {
+                            ui.add(Label::new(RichText::new(line).color(pal.text).size(13.0)).wrap());
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
+            });
+            ui.add_space(16.0);
+        });
+    }
+
+    // ------------------------------------------------------------ 页面：词典
+
+    fn ui_dictionary(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        heading(ui, &pal, "词典与热词", "识别结果里出现左侧词时替换为右侧写法；保存后写入 rules.yaml 的 dictionary 并立即生效。");
+        if !self.dict_loaded {
+            self.load_dictionary();
+        }
+        ScrollArea::vertical().show(ui, |ui| {
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, &format!("词条（{}）", self.dict_items.len()));
+                Frame::new()
+                    .fill(pal.input_bg)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(270.0).auto_shrink([false, false]).show(ui, |ui| {
+                            if self.dict_items.is_empty() {
+                                ui.add_space(26.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    ui.label(RichText::new("（暂无词条，可在下方添加，例如 checkGPT → ChatGPT）").color(pal.muted));
+                                });
+                                ui.add_space(26.0);
+                            }
+                            let mut clicked: Option<usize> = None;
+                            for (i, it) in self.dict_items.iter().enumerate() {
+                                let selected = self.dict_selected == Some(i);
+                                let fill = if selected { pal.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT };
+                                let resp = Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [230.0, 20.0],
+                                                Label::new(RichText::new(&it.from).color(pal.text).size(14.0)),
+                                            );
+                                            ui.label(RichText::new("→").color(pal.muted));
+                                            ui.label(RichText::new(&it.to).color(pal.text).size(14.0));
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if resp.clicked() {
+                                    clicked = Some(i);
+                                }
+                            }
+                            if let Some(i) = clicked {
+                                self.dict_selected = Some(i);
+                                self.dict_from = self.dict_items[i].from.clone();
+                                self.dict_to = self.dict_items[i].to.clone();
+                            }
+                        });
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("原词（识别结果）").color(pal.muted).size(12.0));
+                        ui.add(TextEdit::singleline(&mut self.dict_from).desired_width(240.0).hint_text("例如 sidely"));
+                    });
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("替换为").color(pal.muted).size(12.0));
+                        ui.add(TextEdit::singleline(&mut self.dict_to).desired_width(240.0).hint_text("例如 Sideloadly"));
+                    });
+                    ui.add_space(4.0);
+                    if primary_button(ui, pal, "添加 / 更新").clicked() {
+                        self.dict_add_or_update();
+                    }
+                });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary_button(ui, pal, "保存并生效").clicked() {
+                        self.dict_save();
+                    }
+                    if danger_button(ui, pal, "删除选中").clicked() {
+                        self.dict_delete();
+                    }
+                    if secondary_button(ui, pal, "重新读取文件").clicked() {
+                        self.load_dictionary();
+                        self.dict_msg = Some(("已从 rules.yaml 重新读取".to_string(), true));
+                    }
+                    if secondary_button(ui, pal, "打开 rules.yaml").clicked() {
+                        shell_open(&self.rt.rules_file);
+                    }
+                });
+                if let Some((msg, ok)) = &self.dict_msg {
+                    ui.add_space(6.0);
+                    ui.add(Label::new(RichText::new(msg).color(if *ok { pal.green } else { pal.amber }).size(13.0)).wrap());
+                }
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "说明");
+                ui.add(
+                    Label::new(
+                        RichText::new("词典按原词长度从长到短精确替换；场景模板、语音口令（换行 / 新段落 / 删除上一句）等仍可在 rules.yaml 里直接编辑。")
+                            .color(pal.muted)
+                            .size(12.5),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+    }
+
+    // ------------------------------------------------------------ 页面：历史
+
+    fn ui_history(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        heading(ui, &pal, "历史记录", "最近 20 条识别文本保存在本机；点击“复制”放入剪贴板（电脑端历史与手机端各自独立）。");
+        ScrollArea::vertical().show(ui, |ui| {
+            card(ui, &pal, |ui, pal| {
+                let mut keep = self.rt.config().keep_history;
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    let mut v = keep;
+                    if ui.checkbox(&mut v, "").changed() {
+                        keep = v;
+                        changed = true;
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("保留历史记录").color(pal.text).size(14.0));
+                        ui.label(RichText::new("关闭后清空现有记录，不再保存新的识别文本").color(pal.muted).size(12.0));
+                    });
+                });
+                if changed {
+                    let mut cfg = self.rt.config();
+                    cfg.keep_history = keep;
+                    match self.rt.apply_config(cfg) {
+                        Ok(_) => self.notify(if keep { "已开启历史记录" } else { "已关闭并清空历史记录" }),
+                        Err(e) => self.notify(format!("保存失败：{e}")),
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            let items = self.rt.history_list();
+            if items.is_empty() {
+                card(ui, &pal, |ui, pal| {
+                    ui.add_space(18.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("暂无历史记录").color(pal.muted).size(14.0));
+                        ui.label(RichText::new("识别并发送的文本会出现在这里").color(pal.muted).size(12.0));
+                    });
+                    ui.add_space(18.0);
+                });
+            } else {
+                card(ui, &pal, |ui, pal| {
+                    for it in &items {
+                        self.history_row(ui, pal, it, false);
+                    }
+                    ui.add_space(6.0);
+                    if danger_button(ui, pal, "清空历史").clicked() {
+                        self.confirm = Some(Confirm::ClearHistory);
+                    }
+                });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ 页面：设置
+
+    fn ui_settings(&mut self, ui: &mut Ui) {
+        let pal = self.palette.clone();
+        heading(ui, &pal, "设置", "修改后点“保存设置”；监听地址、端口、线程数与预热修改需重启客户端后生效。");
+        if !self.settings_loaded {
+            self.settings = SettingsForm::load(&self.rt.config());
+            self.settings_loaded = true;
+        }
+        ScrollArea::vertical().show(ui, |ui| {
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "服务");
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("监听地址").color(pal.muted).size(13.5)));
+                    egui::ComboBox::from_id_salt("cfg_host")
+                        .width(380.0)
+                        .selected_text(RichText::new(self.settings.hosts[self.settings.host_idx].0.clone()).color(pal.text))
+                        .show_ui(ui, |ui| {
+                            for (i, (disp, _)) in self.settings.hosts.iter().enumerate() {
+                                if ui.selectable_label(i == self.settings.host_idx, disp).clicked() {
+                                    self.settings.host_idx = i;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("端口").color(pal.muted).size(13.5)));
+                    ui.add(TextEdit::singleline(&mut self.settings.port).desired_width(90.0));
+                    ui.label(RichText::new("1–65535，默认 17890").color(pal.muted).size(12.0));
+                });
+                ui.label(RichText::new("修改监听地址或端口后，需要重启客户端才会生效。").color(pal.muted).size(12.0));
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "粘贴");
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("粘贴方式").color(pal.muted).size(13.5)));
+                    egui::ComboBox::from_id_salt("cfg_paste")
+                        .width(300.0)
+                        .selected_text(match self.settings.paste_method.as_str() {
+                            "clipboard" => "剪贴板 + Ctrl+V",
+                            "direct" => "SendInput Unicode 逐字",
+                            _ => "自动（剪贴板优先，失败回退 SendInput）",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (v, label) in [
+                                ("auto", "自动（剪贴板优先，失败回退 SendInput）"),
+                                ("clipboard", "剪贴板 + Ctrl+V"),
+                                ("direct", "SendInput Unicode 逐字"),
+                            ] {
+                                if ui.selectable_label(self.settings.paste_method == v, label).clicked() {
+                                    self.settings.paste_method = v.to_string();
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    toggle_row(ui, pal, "粘贴后恢复原剪贴板", &mut self.settings.restore_clipboard);
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("恢复延迟").color(pal.muted).size(13.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.restore_delay).desired_width(64.0));
+                    ui.label(RichText::new("毫秒（0–5000）").color(pal.muted).size(12.0));
+                });
+                toggle_row(ui, pal, "智能恢复：仅当剪贴板仍是本次文本时才恢复（避免覆盖期间新复制的内容）", &mut self.settings.smart_restore);
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "整理与历史");
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("整理强度").color(pal.muted).size(13.5)));
+                    egui::ComboBox::from_id_salt("cfg_mode")
+                        .width(300.0)
+                        .selected_text(if self.settings.default_mode == "raw" { "原样直发（只清洗标记/表情）" } else { "轻整理（默认）" })
+                        .show_ui(ui, |ui| {
+                            for (v, label) in [("light", "轻整理（默认）"), ("raw", "原样直发（只清洗标记/表情）")] {
+                                if ui.selectable_label(self.settings.default_mode == v, label).clicked() {
+                                    self.settings.default_mode = v.to_string();
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    toggle_row(ui, pal, "保留最近 20 条历史", &mut self.settings.keep_history);
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("识别线程数").color(pal.muted).size(13.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.num_threads).desired_width(52.0));
+                    ui.label(RichText::new("（1–16）").color(pal.muted).size(12.0));
+                    ui.add_space(10.0);
+                    toggle_row(ui, pal, "启动时预热模型", &mut self.settings.warmup);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_button(ui, pal, "打开规则文件").clicked() {
+                        shell_open(&self.rt.rules_file);
+                    }
+                    if secondary_button(ui, pal, "重新加载规则").clicked() {
+                        let n = self.rt.effective_rules().command_map.len();
+                        self.rt.reload_rules();
+                        self.notify(format!("规则已重新加载（{n} 项）"));
+                    }
+                    if secondary_button(ui, pal, "词典与热词…").clicked() {
+                        self.set_pane(Pane::Dictionary);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "启动与网络");
+                toggle_row(ui, pal, "开机自动启动（最小化到托盘）", &mut self.settings.autostart);
+                toggle_row(ui, pal, "全局快捷键 Ctrl+Alt+Space 暂停 / 恢复接收", &mut self.settings.hotkey_enabled);
+                ui.add_space(4.0);
+                self.firewall_widget(ui, pal, self.rt.config().port);
+            });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if primary_button(ui, &pal, "保存设置").clicked() {
+                    self.settings_save();
+                }
+                if secondary_button(ui, &pal, "重新载入当前设置").clicked() {
+                    self.settings = SettingsForm::load(&self.rt.config());
+                    self.settings_msg = Some(("已重新载入当前设置".to_string(), true));
+                }
+                if secondary_button(ui, &pal, "导出诊断日志…").clicked() {
+                    self.export_diag();
+                }
+                if secondary_button(ui, &pal, "打开日志目录").clicked() {
+                    self.open_logs();
+                }
+            });
+            if let Some((msg, ok)) = &self.settings_msg {
+                ui.add_space(6.0);
+                ui.add(Label::new(RichText::new(msg).color(if *ok { pal.green } else { pal.amber }).size(13.0)).wrap());
+            }
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "关于与退出");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("瞬语 {VERSION} · Rust 原生桌面客户端")).color(pal.text).size(13.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if danger_button(ui, pal, "退出瞬语").clicked() {
+                            self.exiting = true;
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.label(RichText::new("关闭窗口只会隐藏到托盘").color(pal.muted).size(12.0));
+                    });
+                });
+            });
+            ui.add_space(16.0);
+        });
+    }
+
+    fn ui_confirm(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.confirm else { return };
+        let pal = self.palette.clone();
+        let (title, body, action) = match kind {
+            Confirm::ResetToken => ("重置配对 Token？", "重置后所有已配对的手机会立即失效，需要重新扫描新的二维码。", "重置 Token"),
+            Confirm::ClearHistory => ("清空历史？", "将删除电脑端全部最近历史记录。", "清空历史"),
+        };
+        let mut close = false;
+        egui::Window::new("confirm-dialog")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .frame(
+                Frame::new()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new(title).color(pal.text).size(17.0).strong());
+                ui.add_space(6.0);
+                ui.add(Label::new(RichText::new(body).color(pal.muted).size(13.5)).wrap());
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if danger_button(ui, &pal, action).clicked() {
+                        match kind {
+                            Confirm::ResetToken => match self.rt.reset_token() {
+                                Ok(_) => {
+                                    self.qr_cache = None;
+                                    self.notify("Token 已重置，请让手机重新扫码");
+                                }
+                                Err(e) => self.notify(format!("重置失败：{e}")),
+                            },
+                            Confirm::ClearHistory => {
+                                self.rt.clear_history();
+                                self.notify("历史已清空");
+                            }
+                        }
+                        close = true;
+                    }
+                    if secondary_button(ui, &pal, "取消").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.confirm = None;
+        }
+    }
+
+    fn ui_toast(&mut self, ctx: &egui::Context) {
+        let pal = &self.palette;
+        let toast = self.shared.toast.lock().ok().and_then(|t| t.clone());
+        let Some((msg, at)) = toast else { return };
+        if at.elapsed() > Duration::from_secs(4) {
+            if let Ok(mut t) = self.shared.toast.lock() {
+                *t = None;
+            }
+            return;
+        }
+        egui::Area::new(egui::Id::new("shunyu-toast"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(if pal.light { Color32::from_rgb(40, 40, 40) } else { Color32::from_rgb(230, 230, 230) })
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::symmetric(16, 8))
+                    .show(ui, |ui| {
+                        ui.add(Label::new(RichText::new(msg).color(if pal.light { Color32::WHITE } else { Color32::from_rgb(20, 20, 20) }).size(13.5)).wrap());
+                    });
+            });
+    }
+}
+
+fn stat_card(ui: &mut Ui, pal: &Palette, title: &str, value: &str, detail: &str, color: Color32) {
+    Frame::new()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_min_height(86.0);
+            ui.label(RichText::new(title).color(pal.muted).size(12.0));
+            ui.add_space(2.0);
+            ui.label(RichText::new(value).color(color).size(19.0).strong());
+            ui.add_space(2.0);
+            ui.add(Label::new(RichText::new(detail).color(pal.muted).size(11.5)).wrap());
+        });
+}
+
+impl eframe::App for ShunyuApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(200));
+        self.poll_background(ctx);
+
+        let pal = self.palette.clone();
+        egui::SidePanel::left("nav")
+            .resizable(false)
+            .exact_width(212.0)
+            .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(18, 16)))
+            .show(ctx, |ui| {
+                ui.set_width(176.0);
+                self.ui_sidebar(ui);
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(24, 18)))
+            .show(ctx, |ui| match self.pane {
+                Pane::Overview => self.ui_overview(ui),
+                Pane::Pairing => self.ui_pairing(ui),
+                Pane::Dictionary => self.ui_dictionary(ui),
+                Pane::History => self.ui_history(ui),
+                Pane::Settings => self.ui_settings(ui),
+            });
+
+        self.ui_confirm(ctx);
+        self.ui_toast(ctx);
+    }
+}
+
+impl Drop for ShunyuApp {
+    fn drop(&mut self) {
+        self.shared.exiting.store(true, Ordering::SeqCst);
+        if let Some(m) = &self.hotkey_manager {
+            if self.hotkey_registered {
+                let _ = m.unregister(self.hotkey);
+            }
+        }
+        if let Some(h) = self.tray_thread.take() {
+            let _ = h.join();
+        }
+        log::info!(target: "shunyu", "[app] 界面退出");
+    }
+}
+
+pub fn run(runtime: Arc<Runtime>, shared: Arc<SharedUi>, minimized: bool) -> eframe::Result {
+    let (rgba, w, h) = crate::tray::window_icon_rgba(64);
+    let icon = egui::IconData { rgba, width: w, height: h };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(crate::tray::WINDOW_TITLE)
+            .with_app_id("shunyu.native")
+            .with_inner_size([1060.0, 730.0])
+            .with_min_inner_size([900.0, 620.0])
+            .with_icon(Arc::new(icon))
+            .with_visible(!minimized),
+        ..Default::default()
+    };
+    let rt = runtime.clone();
+    let sh = shared.clone();
+    eframe::run_native(
+        crate::tray::WINDOW_TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(ShunyuApp::new(cc, rt, sh)))),
+    )
+}

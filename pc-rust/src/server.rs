@@ -1,0 +1,564 @@
+//! 本地 HTTP 服务（axum）：与 iOS 端 `0.3.x-m2` 协议兼容，version=`0.4.0-native`。
+
+use crate::config::VERSION;
+use crate::runtime::{ApiError, Runtime};
+use crate::text::clean_text;
+use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Deserialize, Default)]
+struct UtteranceQuery {
+    mode: Option<String>,
+    auto_send: Option<String>,
+    template: Option<String>,
+}
+
+fn json_resp(status: u16, body: Value) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(body)).into_response()
+}
+
+fn err(status: u16, code: &str, message: &str) -> Response {
+    json_resp(status, json!({"ok": false, "error": code, "message": message}))
+}
+
+fn api_err(e: ApiError) -> Response {
+    json_resp(e.status, e.to_json())
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
+    headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+fn auth(rt: &Arc<Runtime>, headers: &HeaderMap) -> Option<Response> {
+    let token = header_str(headers, "x-pair-token");
+    if !rt.check_token(token) {
+        return Some(err(401, "bad_token", "配对 token 无效，请重新配对"));
+    }
+    let device_id = header_str(headers, "x-device-id").trim().to_string();
+    if !device_id.is_empty() {
+        let raw_name = header_str(headers, "x-device-name").trim();
+        let name = if raw_name.is_empty() {
+            String::new()
+        } else {
+            percent_encoding::percent_decode_str(raw_name).decode_utf8_lossy().to_string()
+        };
+        rt.touch_device(Some(&device_id), if name.is_empty() { None } else { Some(&name) });
+    }
+    None
+}
+
+async fn root() -> Response {
+    Json(json!({"name": "瞬语", "version": VERSION, "mode": "M2 体验版（Rust 原生）"})).into_response()
+}
+
+async fn health(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    Json(rt.health()).into_response()
+}
+
+async fn utterance(
+    State(rt): State<Arc<Runtime>>,
+    q: Result<Query<UtteranceQuery>, QueryRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    if rt.paused() {
+        return err(503, "paused", "电脑端已暂停接收");
+    }
+    let q = match q {
+        Ok(Query(q)) => q,
+        Err(_) => UtteranceQuery::default(),
+    };
+    let cfg = rt.config();
+    let mut mode = q.mode.unwrap_or_default().trim().to_lowercase();
+    if mode != "light" && mode != "raw" {
+        mode = if cfg.default_mode == "raw" { "raw".to_string() } else { "light".to_string() };
+    }
+    let auto_raw = q.auto_send.unwrap_or_default().trim().to_lowercase();
+    let auto_send = matches!(auto_raw.as_str(), "1" | "true" | "yes");
+    let template = q.template.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+    if body.is_empty() {
+        return err(422, "invalid_audio", "未收到音频数据");
+    }
+    if body.len() > cfg.max_audio_bytes {
+        return err(413, "audio_too_large", &format!("音频文件过大（上限 {} 字节）", cfg.max_audio_bytes));
+    }
+
+    if !rt.model_ready() {
+        let rt2 = rt.clone();
+        let ready = tokio::task::spawn_blocking(move || rt2.wait_model_ready(Duration::from_secs(30)))
+            .await
+            .unwrap_or(false);
+        if !ready {
+            if rt.model_error().is_some() {
+                return err(503, "model_failed", "电脑端语音模型加载失败，请打开电脑端日志查看");
+            }
+            if rt.model_loading() {
+                return err(503, "model_loading", "电脑端正在加载语音模型，请稍等几秒再试");
+            }
+            return err(503, "model_failed", "电脑端语音模型不可用，请查看电脑端日志");
+        }
+    }
+
+    match rt.process_utterance(&mode, auto_send, template.as_deref(), &body) {
+        Ok(v) => json_resp(200, v),
+        Err(e) => api_err(e),
+    }
+}
+
+async fn commit(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    if rt.paused() {
+        return err(503, "paused", "电脑端已暂停接收");
+    }
+    let id = match serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+    {
+        Some(id) => id,
+        None => return err(422, "invalid_json", "请求内容缺少 id"),
+    };
+    match rt.process_commit(&id) {
+        Ok(v) => json_resp(200, v),
+        Err(e) => api_err(e),
+    }
+}
+
+async fn cancel(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    let id = match serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+    {
+        Some(id) => id,
+        None => return err(422, "invalid_json", "请求内容缺少 id"),
+    };
+    json_resp(200, rt.process_cancel(&id))
+}
+
+async fn fallback() -> Response {
+    err(404, "not_found", "接口不存在")
+}
+
+pub fn build_router(runtime: Arc<Runtime>) -> Router {
+    Router::new()
+        .route("/", get(root))
+        .route("/api/health", get(health))
+        .route("/api/utterance", post(utterance))
+        .route("/api/commit", post(commit))
+        .route("/api/cancel", post(cancel))
+        .fallback(fallback)
+        .layer(DefaultBodyLimit::disable())
+        .with_state(runtime)
+}
+
+fn set_server_state(rt: &Arc<Runtime>, started: bool, error: Option<String>, host: &str, port: u16) {
+    if let Ok(mut st) = rt.server_state.lock() {
+        st.started = started;
+        st.error = error;
+        st.host = host.to_string();
+        st.port = port;
+    }
+}
+
+/// 在独立线程中启动 tokio + axum HTTP 服务（不阻塞调用方）。
+pub fn spawn_http(runtime: Arc<Runtime>, host: String, port: u16) {
+    let rt_thread = runtime.clone();
+    let host_thread = host.clone();
+    let ok = std::thread::Builder::new()
+        .name("shunyu-http".to_string())
+        .spawn(move || {
+            let tokio_rt = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    log::error!(target: "shunyu", "HTTP 运行时创建失败: {e}");
+                    set_server_state(&rt_thread, false, Some(format!("HTTP 运行时创建失败：{e}")), &host_thread, port);
+                    return;
+                }
+            };
+            tokio_rt.block_on(async move {
+                let addr = format!("{host_thread}:{port}");
+                let listener = match tokio::net::TcpListener::bind(&addr).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        log::error!(target: "shunyu", "[http] 监听 {addr} 失败: {e}");
+                        set_server_state(&rt_thread, false, Some(format!("端口 {port} 启动失败：{e}")), &host_thread, port);
+                        return;
+                    }
+                };
+                let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+                log::info!(target: "shunyu", "[http] HTTP 服务已启动 {host_thread}:{actual_port}");
+                set_server_state(&rt_thread, true, None, &host_thread, actual_port);
+                let app = build_router(rt_thread.clone());
+                if let Err(e) = axum::serve(listener, app).await {
+                    log::error!(target: "shunyu", "[http] 服务异常退出: {e}");
+                    set_server_state(&rt_thread, false, Some(format!("HTTP 服务异常退出：{e}")), &host_thread, port);
+                }
+            });
+        });
+    if let Err(e) = ok {
+        log::error!(target: "shunyu", "无法启动 HTTP 线程: {e}");
+        set_server_state(&runtime, false, Some(format!("无法启动 HTTP 线程：{e}")), &host, port);
+    }
+}
+
+// 供单元测试或诊断使用（避免未使用告警）
+#[allow(dead_code)]
+pub fn clean_preview(raw: &str, mode: &str, rules: &crate::rules::EngineRules, template: Option<&str>) -> String {
+    clean_text(raw, mode, rules, template).text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr::{AsrResult, AudioError, AsrEngine};
+    use crate::config::Config;
+    use crate::rules::{read_dictionary, update_dictionary, DictItem};
+    use crate::runtime::Runtime;
+    use crate::store::now_ts;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::path::PathBuf;
+
+    struct FakeAsr {
+        text: std::sync::Mutex<String>,
+        exc: std::sync::Mutex<Option<String>>,
+    }
+
+    impl AsrEngine for FakeAsr {
+        fn transcribe(&self, _wav: &[u8], _max_seconds: u32) -> Result<AsrResult, AudioError> {
+            if let Some(e) = self.exc.lock().unwrap().clone() {
+                return Err(AudioError(e));
+            }
+            Ok(AsrResult { text: self.text.lock().unwrap().clone(), duration_ms: 1500.0, asr_ms: 42.0 })
+        }
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const SAMPLE_RAW: &str = "嗯，我我我觉得这个方案可以，然后明天再确认一下。";
+    const SAMPLE_CLEAN: &str = "我觉得这个方案可以，明天再确认一下。";
+
+    struct TestEnv {
+        dir: PathBuf,
+        rt: Arc<Runtime>,
+        fake: Arc<FakeAsr>,
+        port: u16,
+        _tokio: tokio::runtime::Runtime,
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn start_env() -> TestEnv {
+        let dir = std::env::temp_dir().join(format!("shunyu_rs_test_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            token: TOKEN.to_string(),
+            pc_name: "TEST-PC".to_string(),
+            dry_run: true,
+            model_dir: dir.join("models").to_string_lossy().to_string(),
+            ..Config::default()
+        };
+        let cfg_path = dir.join("config.json");
+        crate::config::save_config(&cfg, &cfg_path).unwrap();
+        let fake = Arc::new(FakeAsr { text: std::sync::Mutex::new(SAMPLE_RAW.to_string()), exc: std::sync::Mutex::new(None) });
+        let rt = Runtime::new(cfg, cfg_path, dir.clone(), Some(fake.clone()), false);
+        let tokio_rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        let listener = {
+            let _guard = tokio_rt.enter();
+            tokio::net::TcpListener::from_std(std_listener).unwrap()
+        };
+        let app = build_router(rt.clone());
+        tokio_rt.spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        TestEnv { dir, rt, fake, port, _tokio: tokio_rt }
+    }
+
+    fn http(port: u16, method: &str, path: &str, token: Option<&str>, extra: &[(&str, &str)], body: &[u8]) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        if let Some(t) = token {
+            req.push_str(&format!("X-Pair-Token: {t}\r\n"));
+        }
+        for (k, v) in extra {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        req.push_str("Content-Type: application/json\r\n\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body)
+    }
+
+    fn j(port: u16, method: &str, path: &str, token: Option<&str>, extra: &[(&str, &str)], body: &[u8]) -> (u16, Value) {
+        let (status, text) = http(port, method, path, token, extra, body);
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn auth_health_and_devices() {
+        let env = start_env();
+        let (st, v) = j(env.port, "GET", "/api/health", None, &[], b"");
+        assert_eq!(st, 401);
+        assert_eq!(v["error"], "bad_token");
+        let (st, _) = j(env.port, "GET", "/api/health", Some("wrong"), &[], b"");
+        assert_eq!(st, 401);
+        assert!(env.rt.device_list().is_empty());
+
+        let name = percent_encoding::utf8_percent_encode("小明的 iPhone", percent_encoding::NON_ALPHANUMERIC).to_string();
+        let (st, v) = j(
+            env.port, "GET", "/api/health", Some(TOKEN),
+            &[("X-Device-Id", "dev-abc"), ("X-Device-Name", name.as_str())], b"",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["paused"], false);
+        assert_eq!(v["pc_name"], "TEST-PC");
+        assert_eq!(v["default_mode"], "light");
+        assert_eq!(v["model_ready"], true);
+        assert!(v["version"].as_str().unwrap().starts_with("0.4."));
+        let devs = env.rt.device_list();
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].id, "dev-abc");
+        assert_eq!(devs[0].name, "小明的 iPhone");
+        assert_eq!(v["templates"][0]["id"], "todo");
+        assert_eq!(v["templates"][0]["name"], "待办");
+    }
+
+    #[test]
+    fn preview_commit_history_and_expired() {
+        let env = start_env();
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"fake-wav");
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["sent"], false);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        let uid = v["id"].as_str().unwrap().to_string();
+        let hist = env.rt.history_list();
+        assert_eq!(hist.len(), 1);
+        assert!(!hist[0].sent);
+        let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        assert_eq!(v["inject"]["method"], "dry_run");
+        assert!(env.rt.history_list()[0].sent);
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 410);
+        assert_eq!(v["error"], "expired");
+    }
+
+    #[test]
+    fn auto_send_empty_and_cancel() {
+        let env = start_env();
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=1", Some(TOKEN), &[], b"fake-wav");
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        assert!(env.rt.history_list()[0].sent);
+
+        *env.fake.text.lock().unwrap() = String::new();
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"fake-wav");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "empty_text");
+        assert_eq!(env.rt.history_list().len(), 1);
+
+        *env.fake.text.lock().unwrap() = SAMPLE_RAW.to_string();
+        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"fake-wav");
+        let uid = v["id"].as_str().unwrap().to_string();
+        assert_eq!(env.rt.history_list().len(), 2);
+        let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/cancel", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert_eq!(v["cancelled"], true);
+        assert!(env.rt.history_list().iter().all(|h| h.id != uid));
+    }
+
+    #[test]
+    fn paused_busy_errors() {
+        let env = start_env();
+        env.rt.set_paused(true);
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        assert_eq!(st, 503);
+        assert_eq!(v["error"], "paused");
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(h["paused"], true);
+        env.rt.set_paused(false);
+
+        // 处理中 → 409 busy
+        {
+            let _guard = env.rt.process_lock_guard_for_test();
+            let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+            assert_eq!(st, 409);
+            assert_eq!(v["error"], "busy");
+            let req = serde_json::to_vec(&json!({"id": "nope"})).unwrap();
+            let (st, _) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+            assert_eq!(st, 409);
+        }
+        let req = serde_json::to_vec(&json!({"id": "nope"})).unwrap();
+        let (st, _) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 410);
+
+        *env.fake.exc.lock().unwrap() = Some("需要 16kHz 采样率".to_string());
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "invalid_audio");
+        *env.fake.exc.lock().unwrap() = None;
+
+        // 过大：max_audio_bytes 临时改小
+        {
+            let mut cfg = env.rt.config();
+            cfg.max_audio_bytes = 1024;
+            env.rt.apply_config(cfg).unwrap();
+        }
+        let big = vec![b'x'; 1025];
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &big);
+        assert_eq!(st, 413);
+        assert_eq!(v["error"], "audio_too_large");
+
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "invalid_audio");
+    }
+
+    #[test]
+    fn default_mode_and_token_reset() {
+        let env = start_env();
+        {
+            let mut cfg = env.rt.config();
+            cfg.default_mode = "raw".to_string();
+            env.rt.apply_config(cfg).unwrap();
+        }
+        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        assert_eq!(v["mode"], "raw");
+        assert_eq!(v["text"], SAMPLE_RAW);
+        {
+            let mut cfg = env.rt.config();
+            cfg.default_mode = "light".to_string();
+            env.rt.apply_config(cfg).unwrap();
+        }
+        env.rt.touch_device(Some("d1"), Some("phone"));
+        assert_eq!(env.rt.device_list().len(), 1);
+        let new_token = env.rt.reset_token().unwrap();
+        assert_ne!(new_token, TOKEN);
+        assert!(env.rt.device_list().is_empty());
+        let (st, _) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(st, 401);
+        let (st, _) = j(env.port, "GET", "/api/health", Some(&new_token), &[], b"");
+        assert_eq!(st, 200);
+    }
+
+    #[test]
+    fn template_param_and_delete_last() {
+        let env = start_env();
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=todo", Some(TOKEN), &[], b"x");
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], format!("- [ ] {SAMPLE_CLEAN}"));
+        assert_eq!(v["template"], "todo");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert!(v.get("template").is_none());
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=raw&auto_send=0&template=email", Some(TOKEN), &[], b"x");
+        assert_eq!(v["text"], format!("主题：{SAMPLE_RAW}"));
+        assert_eq!(v["template"], "email");
+
+        *env.fake.text.lock().unwrap() = "今天天气不错。删除上一句".to_string();
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "empty_text");
+        assert!(v["message"].as_str().unwrap().contains("整理后没有可发送的文本"));
+    }
+
+    #[test]
+    fn reload_rules_and_templates() {
+        let env = start_env();
+        std::fs::write(
+            env.rt.rules_file.clone(),
+            "templates:\n  - id: code\n    name: 代码\n    format: \"【{text}】\"\n",
+        )
+        .unwrap();
+        env.rt.reload_rules();
+        assert_eq!(env.rt.templates_public(), vec![json!({"id": "code", "name": "代码"})]);
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=code", Some(TOKEN), &[], b"x");
+        assert_eq!(v["text"], format!("【{SAMPLE_CLEAN}】"));
+    }
+
+    #[test]
+    fn dictionary_and_rules_upgrade() {
+        let env = start_env();
+        let path = env.rt.rules_file.clone();
+        // 默认模板包含注释与 templates
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# 数字：依赖") && text.contains("templates:"));
+        let clean = update_dictionary(
+            &path,
+            &[
+                DictItem { from: "checkGPT".into(), to: "ChatGPT".into() },
+                DictItem { from: " sidely ".into(), to: "Sideloadly".into() },
+                DictItem { from: "".into(), to: "x".into() },
+                DictItem { from: "checkGPT".into(), to: "重复".into() },
+            ],
+        )
+        .unwrap();
+        assert_eq!(clean.len(), 2);
+        assert_eq!(read_dictionary(&path), clean);
+        let text2 = std::fs::read_to_string(&path).unwrap();
+        assert!(text2.contains("# 数字：依赖") && text2.contains("fillers:"));
+        update_dictionary(&path, &[]).unwrap();
+        assert!(read_dictionary(&path).is_empty());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("dictionary: []"));
+
+        // 旧版（M1）rules.yaml 自动补齐
+        let p2 = env.dir.join("old_rules.yaml");
+        std::fs::write(
+            &p2,
+            "# M1 自定义注释\nfillers:\n  - 嗯\ncommands:\n  换行: \"\\n\"\n  新段落: \"\\n\\n\"\ndictionary: []\npunctuation:\n  add_final_period: true\n",
+        )
+        .unwrap();
+        crate::rules::ensure_rules_file(&p2);
+        let t = std::fs::read_to_string(&p2).unwrap();
+        assert!(t.contains("# M1 自定义注释") && t.contains("fillers:\n  - 嗯"));
+        assert!(!crate::rules::upgrade_rules_file(&p2));
+        let eng = crate::rules::load_rules_file(&p2);
+        assert!(eng.command_map.iter().any(|(k, v)| k == "删除上一句" && v == crate::rules::DELETE_LAST_TOKEN));
+        assert_eq!(eng.templates.len(), 3);
+        assert_eq!(crate::rules::load_rules_doc(&p2, false).is_some(), true);
+        let _ = now_ts();
+    }
+}
