@@ -25,6 +25,7 @@
 - `ios/ShunyuM0/` — iOS 最小验证工程（SwiftUI，XcodeGen 构建，见 `ios/README.md`）
   - `.github/workflows/ios-m0-build.yml` — 无 Mac 方案：GitHub Actions 用 macOS runner 编译未签名 IPA
 - `.gitignore` — 排除 `.venv`、模型、`pc/config.json`（含 token）、XcodeGen 生成物
+- GitHub 私有仓库（origin）：<https://github.com/liuchen9398/shunyu>
 
 ## 状态
 

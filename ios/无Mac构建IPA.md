@@ -3,6 +3,16 @@
 > 适用：手头只有 Windows，没有 Mac / Xcode。
 > 思路：GitHub 的 macOS runner（自带 Xcode）编译出**未签名 IPA** → 下载到 Windows → 用 [Sideloadly](https://sideloadly.io/) 以你的免费 Apple ID 签名并安装到 iPhone。
 > 本文配套 workflow：`.github/workflows/ios-m0-build.yml`。
+> 仓库：<https://github.com/liuchen9398/shunyu>（私有）。
+
+## 当前状态（2026-12-31）
+
+- workflow 已跑通：Xcode 26.6（17F113）· XcodeGen 2.49.1 · `macos-latest`，run `52948142156` ✓
+- **IPA 已下载到**：`ios\ShunyuM0\build-out\ShunyuM0-unsigned.ipa`（59,825 字节）
+  - SHA-256：`a86f302568f2f4022645de98de3f63aea7d5d4beb02c2b0abbccbbf40e81bc42`
+  - 未签名（无 `_CodeSignature`）· arm64 · Bundle ID `com.shunyu.m0` · MinimumOSVersion 17.0 · 仅 iPhone
+  - 重新构建后 SHA-256 会变（zip 时间戳/编译差异），以当次 Actions 日志为准。
+- **下一步**：按下面「第 2 步」用 Sideloadly 装到 iPhone。
 
 ## 限制与费用（先看）
 
@@ -14,11 +24,11 @@
 
 ## 第 1 步：拿到 IPA
 
-仓库已建好并配置了 workflow（见 `.github/workflows/ios-m0-build.yml`）。以后每次修改 `ios/ShunyuM0/` 并推送，会自动构建一次。
+仓库已建好并推送（<https://github.com/liuchen9398/shunyu>，私有），workflow 已配置好。以后每次修改 `ios/ShunyuM0/` 并推送，会自动构建一次；只改文档不会触发。
 
 ### 方式 A：GitHub 网页下载
 
-1. 打开仓库 → 顶部 **Actions** → 左侧 **iOS M0 · Build unsigned IPA** → 点最新一次运行（绿色 ✓）。
+1. 打开 <https://github.com/liuchen9398/shunyu> → 顶部 **Actions** → 左侧 **iOS M0 · Build unsigned IPA** → 点最新一次运行（绿色 ✓）。
 2. 页面底部 **Artifacts** → 点 **ShunyuM0-unsigned-ipa** 下载 zip。
 3. 解压得到 `ShunyuM0-unsigned.ipa`。
 
@@ -29,15 +39,18 @@
 ```powershell
 cd "D:\Claude project\shunyu"
 
-# 查看最近运行（或 gh run watch 实时等待）
+# 查看最近运行，记下第一列的 Run ID
 gh run list --workflow ios-m0-build.yml --limit 5
+
+# 实时等待某次运行结束（把 <RunID> 换成实际数字）
+gh run watch <RunID> --exit-status --interval 5
+
+# 下载指定运行的 artifact 到 ios\ShunyuM0\build-out\
+gh run download <RunID> -n ShunyuM0-unsigned-ipa -D ios\ShunyuM0\build-out
+# 得到：ios\ShunyuM0\build-out\ShunyuM0-unsigned.ipa
 
 # 手动触发一次（也可以直接 git push）
 gh workflow run ios-m0-build.yml
-
-# 下载最新一次运行的全部 artifact 到 ios\ShunyuM0\build-out\
-gh run download -n ShunyuM0-unsigned-ipa -D ios\ShunyuM0\build-out
-# 得到：ios\ShunyuM0\build-out\ShunyuM0-unsigned.ipa
 ```
 
 改代码后重新构建：
