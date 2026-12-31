@@ -7,12 +7,14 @@
 
 ## 当前状态（2026-12-31）
 
-- workflow 已跑通：Xcode 26.6（17F113）· XcodeGen 2.49.1 · `macos-latest`，run `52948142156` ✓
-- **IPA 已下载到**：`ios\ShunyuM0\build-out\ShunyuM0-unsigned.ipa`（59,825 字节）
+- **全流程已走通**：GitHub Actions 出未签名 IPA → Sideloadly v0.80 + 免费 Apple ID 重签安装到 iPhone（设备 `mario`，iOS 26.5）→ 真机联调成功（连接、录音识别、发送粘贴）。
+- workflow：Xcode 26.6（17F113）· XcodeGen 2.49.1 · `macos-latest`，run `52948142156` ✓
+- **IPA**：`ios\ShunyuM0\build-out\ShunyuM0-unsigned.ipa`（59,825 字节）
   - SHA-256：`a86f302568f2f4022645de98de3f63aea7d5d4beb02c2b0abbccbbf40e81bc42`
   - 未签名（无 `_CodeSignature`）· arm64 · Bundle ID `com.shunyu.m0` · MinimumOSVersion 17.0 · 仅 iPhone
   - 重新构建后 SHA-256 会变（zip 时间戳/编译差异），以当次 Actions 日志为准。
-- **下一步**：按下面「第 2 步」用 Sideloadly 装到 iPhone。
+- 签名有效期约 7 天（Sideloadly 显示 `9 App IDs Remaining, updates 6d`）；到期用 Sideloadly 对同一 IPA 重新签名安装即可，不需要重跑 Actions。
+- 真机实测记录见 `../docs/M0-验证记录.md` 第 2.4 节。
 
 ## 限制与费用（先看）
 
@@ -95,6 +97,26 @@ git push
 3. 首次启动若 Windows 防火墙弹窗，勾选允许「专用网络」。
 4. iPhone 打开瞬语 M0 → 填 IP / 端口 / Token → **测试连接**（首次会弹「本地网络」权限，点允许）。
 5. 电脑上把光标放进目标输入框（记事本 / VSCode / 浏览器 / 微信…），iPhone 按住大圆按钮说话，松手上传，显示文本后点 **发送到电脑**。
+
+## Sideloadly 实操踩坑（本机实测）
+
+1. **卡在 `Files cached for auto-refresh` 或 `Downloading support libraries...` 0%**
+   Sideloadly 首次要从 `https://sideloadly.io/anis-64.zip` 下载约 76 MB 支持库，直连 sideloadly.io 很慢，容易停在 0%。让 Sideloadly 走本机代理：在 PowerShell 里设置环境变量并从**同一个窗口**启动（端口 7897 按你的代理软件实际端口改）：
+   ```powershell
+   $env:HTTPS_PROXY="http://127.0.0.1:7897"; $env:HTTP_PROXY="http://127.0.0.1:7897"; $env:NO_PROXY="127.0.0.1,localhost,::1"
+   & "$env:LOCALAPPDATA\Programs\Sideloadly\sideloadly.exe"
+   ```
+   也可以顺手把 `Start` 左侧的自动刷新复选框取消勾选（7 天到期手动重签即可，不走自动刷新）。
+2. **输入密码后进度 100%，但手机上还没有 App**
+   登录成功后需要**再点一次 Start**；看到 `Obtaining team ID` → `Installing... 90%` → `100%` 才算装好。此时 Apple ID 框会显示 `xxx@qq.com [9 App IDs Remaining, updates 6d]`。
+3. **手机连不上电脑**
+   Windows 防火墙要允许入站 TCP 17890（管理员 PowerShell 运行一次）：
+   ```powershell
+   New-NetFirewallRule -DisplayName "Shunyu PC M0 (TCP 17890)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 17890 -Profile Private,Public -RemoteAddress LocalSubnet
+   ```
+   手机与电脑同一 Wi‑Fi 时填电脑局域网 IP（本机为 `192.168.1.201`）；用 iPhone USB 共享网络给电脑上网时，填 USB 网卡 IP（本机为 `172.20.10.5`）。
+4. **登录密码**
+   密码窗口标题是 `Apple ID Authentication`，填正常 Apple ID 密码（提示 App 专用密码不支持）；开了双重认证就按提示输入 6 位验证码。
 
 ## 常见问题
 
