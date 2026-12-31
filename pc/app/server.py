@@ -1,31 +1,32 @@
-"""瞬语 — 技术验证版（M0）本地 HTTP 服务。
+"""瞬语 — M1 体验版 Windows 本地 HTTP 服务。
 
-启动：  python -m app.server [--host 0.0.0.0] [--port 17890] [--token ...] [--dry-run]
-协议：  docs/产品规划-v1.md 第 5.5 节（M0 实现 /api/health /api/utterance /api/commit /api/cancel）
+启动（开发/控制台模式）：  python -m app.server [--host 0.0.0.0] [--port 17890] [--token ...] [--dry-run]
+正式托盘入口：             python run_tray.py（或 pc\\run_tray.ps1）
+协议：docs/产品规划-v1.md 第 5.5 节
+  GET  /api/health
+  POST /api/utterance?mode=light|raw&auto_send=0|1   （body = 16k/16bit/mono WAV）
+  POST /api/commit   {"id": "..."}
+  POST /api/cancel   {"id": "..."}
 """
 from __future__ import annotations
 
 import argparse
 import logging
-import secrets
-import threading
 import time
 import uuid
 from datetime import datetime
-from types import SimpleNamespace
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .asr import AudioError, SenseVoiceASR
-from .config import CONFIG_PATH, Config, get_local_ipv4, load_config
-from .injector import get_foreground_title, inject_text
+from .asr import AudioError
+from .config import Config, VERSION, config_path, get_local_ipv4, load_config
+from .injector import get_foreground_title
+from .runtime import Runtime
 from .text_cleaner import clean_text
-
-VERSION = "0.1.0-m0"
-PENDING_TTL = 120.0
 
 logger = logging.getLogger("shunyu")
 
@@ -44,43 +45,36 @@ def _err(status: int, error: str, message: str, **extra) -> JSONResponse:
     return JSONResponse(status_code=status, content=payload)
 
 
-def create_app(config: Config) -> FastAPI:
-    """构建 FastAPI 应用（模型在此时加载一次）。"""
-    app = FastAPI(title="瞬语 M0", version=VERSION)
-    state = SimpleNamespace(
-        paused=bool(config.paused),
-        pending={},  # id -> {"text": str, "ts": float}
-        lock=threading.Lock(),
-    )
+def _parse_device(request: Request) -> tuple[str, str]:
+    """可选的 X-Device-Id / X-Device-Name（名称是 percent-encoded UTF-8）。"""
+    device_id = (request.headers.get("x-device-id") or "").strip()
+    device_name = (request.headers.get("x-device-name") or "").strip()
+    if device_name:
+        try:
+            device_name = unquote(device_name)
+        except Exception:  # noqa: BLE001
+            pass
+    return device_id, device_name
 
-    logger.info("加载 SenseVoiceSmall 模型 ...")
-    asr = SenseVoiceASR(config.model_dir, config.num_threads)
-    logger.info("模型加载完成（%.0f ms）", asr.load_ms)
+
+def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
+    """构建 FastAPI 应用。runtime 为空时按默认路径创建（含加载模型）。"""
+    runtime = runtime or Runtime(config)
+    app = FastAPI(title="瞬语", version=VERSION)
+    app.state.runtime = runtime
 
     def auth(request: Request):
         token = request.headers.get("x-pair-token", "")
-        if not token or not secrets.compare_digest(token, config.token):
+        if not runtime.check_token(token):
             return _err(401, "bad_token", "配对 token 无效，请重新配对")
+        device_id, device_name = _parse_device(request)
+        if device_id:
+            runtime.touch_device(device_id, device_name or None)
         return None
-
-    def gc_pending():
-        now = time.time()
-        for key in [k for k, v in state.pending.items() if now - v["ts"] > PENDING_TTL]:
-            state.pending.pop(key, None)
-
-    def do_inject(text: str) -> dict:
-        if config.dry_run:
-            return {"ok": True, "method": "dry_run"}
-        return inject_text(
-            text,
-            method=config.paste_method,
-            restore_clipboard=config.restore_clipboard,
-            restore_delay_ms=config.restore_delay_ms,
-        )
 
     @app.get("/")
     async def root():
-        return {"name": "瞬语", "version": VERSION, "mode": "M0 技术验证"}
+        return {"name": "瞬语", "version": VERSION, "mode": "M1 体验版"}
 
     @app.get("/api/health")
     async def health(request: Request):
@@ -91,10 +85,11 @@ def create_app(config: Config) -> FastAPI:
             "ok": True,
             "version": VERSION,
             "model": "sensevoice-small-int8",
-            "model_load_ms": round(asr.load_ms, 1),
-            "paused": state.paused,
+            "model_load_ms": round(runtime.load_ms, 1),
+            "paused": runtime.paused,
             "pc_name": config.pc_name,
             "max_seconds": config.max_audio_seconds,
+            "default_mode": config.default_mode,
             "dry_run": config.dry_run,
         }
 
@@ -103,12 +98,12 @@ def create_app(config: Config) -> FastAPI:
         e = auth(request)
         if e:
             return e
-        if state.paused:
+        if runtime.paused:
             return _err(503, "paused", "电脑端已暂停接收")
 
-        mode = (request.query_params.get("mode") or "light").lower()
+        mode = (request.query_params.get("mode") or config.default_mode or "light").lower()
         if mode not in ("light", "raw"):
-            mode = "light"
+            mode = config.default_mode if config.default_mode in ("light", "raw") else "light"
         auto_send = (request.query_params.get("auto_send") or "0").lower() in ("1", "true", "yes")
 
         body = await request.body()
@@ -117,23 +112,26 @@ def create_app(config: Config) -> FastAPI:
         if len(body) > config.max_audio_bytes:
             return _err(413, "audio_too_large", "音频文件过大（上限 %d 字节）" % config.max_audio_bytes)
 
-        with state.lock:
+        # 串行处理：抢不到锁说明上一条还在处理/粘贴中 → 409 busy
+        if not runtime.lock.acquire(blocking=False):
+            return _err(409, "busy", "电脑正在处理上一条，请稍后重试")
+
+        try:
             t_start = time.perf_counter()
             try:
-                asr_res = asr.transcribe(body, config.max_audio_seconds)
+                asr_res = runtime.asr.transcribe(body, config.max_audio_seconds)
             except AudioError as exc:
                 return _err(422, "invalid_audio", str(exc))
             except Exception as exc:  # noqa: BLE001
                 logger.exception("ASR failed")
-                return _err(500, "asr_failed", f"识别出错: {exc}")
+                return _err(500, "asr_failed", f"识别出错：{exc}")
             t_after_asr = time.perf_counter()
 
-            raw_text = asr_res.text.strip()
-            cleaned = clean_text(raw_text, mode=mode, rules=config.rules)
+            raw_text = (asr_res.text or "").strip()
+            cleaned = clean_text(raw_text, mode=mode, rules=runtime.effective_rules())
             text = cleaned.text
             clean_ms = (time.perf_counter() - t_after_asr) * 1000.0
             total_ms = (time.perf_counter() - t_start) * 1000.0
-
             timings = {
                 "audio_ms": round(asr_res.duration_ms, 1),
                 "asr_ms": round(asr_res.asr_ms, 1),
@@ -149,14 +147,19 @@ def create_app(config: Config) -> FastAPI:
             message = None
 
             if auto_send:
-                inject_info = do_inject(text)
+                inject_info = runtime.do_inject(text)
                 sent = bool(inject_info.get("ok"))
-                if not sent:
+                if sent:
+                    runtime.history.add(uid, text, mode, sent=True)
+                else:
+                    # 自动粘贴失败：文本进入待发送，可重试 commit / 手机复制
+                    runtime.add_pending(uid, text)
+                    runtime.history.add(uid, text, mode, sent=False)
                     message = "自动粘贴失败，文本已暂存，可在手机上复制或重试"
-                    state.pending[uid] = {"text": text, "ts": time.time()}
             else:
-                state.pending[uid] = {"text": text, "ts": time.time()}
-            gc_pending()
+                runtime.add_pending(uid, text)
+                runtime.history.add(uid, text, mode, sent=False)
+            runtime.gc_pending()
 
             resp = {
                 "ok": True,
@@ -180,49 +183,61 @@ def create_app(config: Config) -> FastAPI:
                 clean_ms, total_ms, sent, get_foreground_title(),
             )
             return resp
+        finally:
+            runtime.lock.release()
 
     @app.post("/api/commit")
     async def commit(request: Request, body: CommitBody):
         e = auth(request)
         if e:
             return e
-        if state.paused:
+        if runtime.paused:
             return _err(503, "paused", "电脑端已暂停接收")
-        with state.lock:
-            gc_pending()
-            item = state.pending.pop(body.id, None)
-        if not item:
-            return _err(410, "expired", "待发送内容已过期或不存在")
-        inject_info = do_inject(item["text"])
-        sent = bool(inject_info.get("ok"))
-        resp = {"ok": True, "id": body.id, "sent": sent, "inject": inject_info}
-        if not sent:
-            resp["message"] = "粘贴失败，请检查焦点窗口或手动 Ctrl+V"
-        logger.info("[commit] id=%s sent=%s", body.id, sent)
-        return resp
+        if not runtime.lock.acquire(blocking=False):
+            return _err(409, "busy", "电脑正在处理上一条，请稍后重试")
+        try:
+            runtime.gc_pending()
+            item = runtime.pop_pending(body.id)
+            if not item:
+                return _err(410, "expired", "待发送内容已过期或不存在")
+            inject_info = runtime.do_inject(item["text"])
+            sent = bool(inject_info.get("ok"))
+            if sent:
+                runtime.history.mark_sent(body.id, True)
+            else:
+                # 粘贴失败：保留待发送内容，允许手机重试
+                runtime.add_pending(body.id, item["text"])
+            resp = {"ok": True, "id": body.id, "sent": sent, "inject": inject_info}
+            if not sent:
+                resp["message"] = "粘贴失败，请检查焦点窗口或手动 Ctrl+V（内容已暂存，可重试）"
+            logger.info("[commit] id=%s sent=%s", body.id, sent)
+            return resp
+        finally:
+            runtime.lock.release()
 
     @app.post("/api/cancel")
     async def cancel(request: Request, body: CancelBody):
         e = auth(request)
         if e:
             return e
-        with state.lock:
-            state.pending.pop(body.id, None)
-        return {"ok": True, "id": body.id, "cancelled": True}
+        item = runtime.pop_pending(body.id)
+        runtime.history.remove(body.id)
+        return {"ok": True, "id": body.id, "cancelled": True, "found": item is not None}
 
     return app
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="瞬语 M0 Windows 客户端")
+    parser = argparse.ArgumentParser(description="瞬语 Windows 客户端（HTTP 服务 / 控制台开发模式）")
     parser.add_argument("--host", default=None, help="监听地址（默认 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None, help="监听端口（默认 17890）")
     parser.add_argument("--token", default=None, help="临时覆盖配对 token")
     parser.add_argument("--dry-run", action="store_true", help="不执行实际粘贴（测试用）")
-    parser.add_argument("--config", default=str(CONFIG_PATH), help="配置文件路径")
+    parser.add_argument("--config", default=None, help="配置文件路径（默认 %%APPDATA%%\\shunyu\\config.json）")
     args = parser.parse_args()
 
-    config = load_config(Path(args.config))
+    cfg_path = Path(args.config) if args.config else None
+    config = load_config(cfg_path)
     if args.host:
         config.host = args.host
     if args.port:
@@ -235,8 +250,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s %(message)s")
     logging.getLogger("shunyu").setLevel(logging.INFO)
 
+    runtime = Runtime(config, config_file=cfg_path or config_path())
+    app = create_app(config, runtime)
+
     print("=" * 62, flush=True)
-    print(f" 瞬语 M0 · 技术验证版  {VERSION}", flush=True)
+    print(f" 瞬语 · M1 体验版  {VERSION}", flush=True)
     print(f" 电脑名称 : {config.pc_name}", flush=True)
     ips = get_local_ipv4()
     if ips:
@@ -247,13 +265,13 @@ def main() -> None:
     print(f" 端口     : {config.port}", flush=True)
     print(f" 配对 Token: {config.token}", flush=True)
     print(f" 模型     : {config.model_dir}", flush=True)
+    print(f" 配置目录 : {runtime.data_dir}", flush=True)
     print(f" 粘贴方式 : {config.paste_method}  restore_clipboard={config.restore_clipboard}  dry_run={config.dry_run}", flush=True)
     print("=" * 62, flush=True)
 
-    app = create_app(config)
     import uvicorn
 
-    uvicorn.run(app, host=config.host, port=config.port, log_level="warning")
+    uvicorn.run(app, host=config.host, port=config.port, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

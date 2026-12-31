@@ -12,6 +12,7 @@ __pycache__/
 pc/samples/*.wav
 pc/samples/*.log
 pc/samples/asr_check_out.txt
+pc/samples/ui/
 
 # ---- XcodeGen / Xcode 生成物 ----
 ios/ShunyuM0/ShunyuM0.xcodeproj/

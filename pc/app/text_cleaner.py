@@ -53,6 +53,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "dictionary": [],
     "max_chars": 500,
     "add_final_period": True,
+    "space_between_cjk_and_ascii": True,
     "strip_emoji": True,
     "filler_words": DEFAULT_FILLERS,
     "protect_words": [],
@@ -149,7 +150,8 @@ def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = Non
 
     # 步骤 1：语音口令
     if cfg.get("commands", True):
-        for cmd, rep in COMMAND_MAP.items():
+        command_map = cfg.get("command_map") or COMMAND_MAP
+        for cmd, rep in command_map.items():
             if cmd == "换行":
                 pattern = re.compile(r"(?<!不)换行(?!符|行)")
             else:
@@ -207,6 +209,11 @@ def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = Non
         text = re.sub(r"([，,、；;：:])\1+", r"\1", text)
         text = re.sub(r"([。.！!？?])\1{2,}", r"\1", text)
         text = re.sub(r"[ \t]+", " ", text).strip()
+        # 中英混排：中文与英文字母/数字之间补一个空格（可配置关闭）
+        if cfg.get("space_between_cjk_and_ascii", True):
+            text = re.sub(r"(?<=[\u4e00-\u9fff])(?=[A-Za-z0-9])", " ", text)
+            text = re.sub(r"(?<=[A-Za-z0-9])(?=[\u4e00-\u9fff])", " ", text)
+            text = re.sub(r"[ \t]{2,}", " ", text).strip()
         if cfg.get("add_final_period", True) and text and not text.endswith("\n"):
             if text[-1] in "，,":
                 text = text[:-1] + "。"
