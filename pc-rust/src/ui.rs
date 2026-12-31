@@ -269,7 +269,9 @@ pub struct ShunyuApp {
     confirm: Option<Confirm>,
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey: HotKey,
+    hotkey_repaste: HotKey,
     hotkey_registered: bool,
+    repaste_registered: bool,
     hotkey_last_want: Option<bool>,
     // 配对
     ips: Vec<config::LocalIp>,
@@ -312,10 +314,12 @@ impl ShunyuApp {
         // 托盘线程（独立 Win32 消息循环；窗口隐藏后仍可操作）
         let tray_thread = Some(crate::tray::spawn_tray(rt.clone(), shared.clone(), cc.egui_ctx.clone()));
 
-        // 全局快捷键
+        // 全局快捷键：Ctrl+Alt+Space 暂停/恢复；Ctrl+Alt+R 重贴最近一条
         let hotkey_manager = GlobalHotKeyManager::new().ok();
         let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+        let hotkey_repaste = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
         let mut hotkey_registered = false;
+        let mut repaste_registered = false;
         let hotkey_enabled_initial = rt.config().hotkey_enabled;
         if hotkey_enabled_initial {
             if let Some(m) = &hotkey_manager {
@@ -323,7 +327,13 @@ impl ShunyuApp {
                     hotkey_registered = true;
                     log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+Space");
                 } else {
-                    log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）");
+                    log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）：Ctrl+Alt+Space");
+                }
+                if m.register(hotkey_repaste).is_ok() {
+                    repaste_registered = true;
+                    log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+R");
+                } else {
+                    log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）：Ctrl+Alt+R");
                 }
             }
         }
@@ -349,7 +359,9 @@ impl ShunyuApp {
             confirm: None,
             hotkey_manager,
             hotkey,
+            hotkey_repaste,
             hotkey_registered,
+            repaste_registered,
             hotkey_last_want: Some(hotkey_enabled_initial),
             ips: Vec::new(),
             ip_idx: 0,
@@ -593,10 +605,27 @@ impl ShunyuApp {
         }
         // 全局快捷键
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if ev.id() == self.hotkey.id() && ev.state() == HotKeyState::Pressed && self.rt.config().hotkey_enabled {
-                self.rt.toggle_paused();
-                self.notify(if self.rt.paused() { "已暂停接收（Ctrl+Alt+Space 恢复）" } else { "已恢复接收" });
-                ctx.request_repaint();
+            if ev.state() == HotKeyState::Pressed && self.rt.config().hotkey_enabled {
+                if ev.id() == self.hotkey.id() {
+                    self.rt.toggle_paused();
+                    self.notify(if self.rt.paused() { "已暂停接收（Ctrl+Alt+Space 恢复）" } else { "已恢复接收" });
+                    ctx.request_repaint();
+                } else if ev.id() == self.hotkey_repaste.id() {
+                    let res = self.rt.repaste_last();
+                    match res.get("status").and_then(|v| v.as_str()) {
+                        Some("ok") => self.notify("已重贴最近一条"),
+                        Some("empty") => self.notify("没有可重贴的内容"),
+                        _ => {
+                            let msg = res
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("没有可重贴的内容")
+                                .to_string();
+                            self.notify(msg);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
             }
         }
         let want_hotkey = self.rt.config().hotkey_enabled;
@@ -604,19 +633,25 @@ impl ShunyuApp {
             self.hotkey_last_want = Some(want_hotkey);
             if let Some(m) = &self.hotkey_manager {
                 if want_hotkey {
-                    match m.register(self.hotkey) {
-                        Ok(_) => {
-                            self.hotkey_registered = true;
-                            log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+Space");
-                        }
-                        Err(e) => {
-                            self.hotkey_registered = false;
-                            log::warn!(target: "shunyu", "[hotkey] 注册失败: {e}");
-                        }
+                    let ok_space = m.register(self.hotkey).is_ok();
+                    if ok_space {
+                        log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+Space");
+                    } else {
+                        log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）：Ctrl+Alt+Space");
                     }
+                    let ok_r = m.register(self.hotkey_repaste).is_ok();
+                    if ok_r {
+                        log::info!(target: "shunyu", "[hotkey] 全局快捷键已注册：Ctrl+Alt+R");
+                    } else {
+                        log::warn!(target: "shunyu", "[hotkey] 全局快捷键注册失败（可能被占用）：Ctrl+Alt+R");
+                    }
+                    self.hotkey_registered = ok_space;
+                    self.repaste_registered = ok_r;
                 } else {
                     let _ = m.unregister(self.hotkey);
+                    let _ = m.unregister(self.hotkey_repaste);
                     self.hotkey_registered = false;
+                    self.repaste_registered = false;
                     log::info!(target: "shunyu", "[hotkey] 全局快捷键已注销");
                 }
             }
@@ -1233,7 +1268,7 @@ impl ShunyuApp {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "启动与网络");
                 toggle_row(ui, pal, "开机自动启动（最小化到托盘）", &mut self.settings.autostart);
-                toggle_row(ui, pal, "全局快捷键 Ctrl+Alt+Space 暂停 / 恢复接收", &mut self.settings.hotkey_enabled);
+                toggle_row(ui, pal, "全局快捷键 Ctrl+Alt+Space 暂停 / Ctrl+Alt+R 重贴", &mut self.settings.hotkey_enabled);
                 ui.add_space(4.0);
                 self.firewall_widget(ui, pal, self.rt.config().port);
             });
@@ -1408,6 +1443,9 @@ impl Drop for ShunyuApp {
         if let Some(m) = &self.hotkey_manager {
             if self.hotkey_registered {
                 let _ = m.unregister(self.hotkey);
+            }
+            if self.repaste_registered {
+                let _ = m.unregister(self.hotkey_repaste);
             }
         }
         if let Some(h) = self.tray_thread.take() {

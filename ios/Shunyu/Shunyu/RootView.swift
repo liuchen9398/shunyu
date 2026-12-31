@@ -33,6 +33,10 @@ struct RootView: View {
                     pageLayer { HistoryView() }
                         .zIndex(4)
                 }
+                if model.showSend {
+                    pageLayer { SendView() }
+                        .zIndex(5)
+                }
             }
             if model.showPairing && model.pairing != nil {
                 pageLayer { PairingView(mode: .reScan) }

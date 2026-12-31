@@ -55,6 +55,28 @@ struct TopBarView: View {
                 .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.18)))
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(Palette.brass.opacity(0.55), lineWidth: 1))
             Spacer(minLength: 4)
+            Button {
+                model.openSend()
+            } label: {
+                Image(systemName: "paperplane")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Palette.ivory)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle().fill(
+                            LinearGradient(
+                                colors: [Color(hex: 0xfaf3e2).opacity(0.13), Color(hex: 0xfaf3e2).opacity(0.03), Color.black.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(Circle().stroke(Palette.line, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 6)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isPressing || model.phase == .recording || model.phase == .processing)
+            .accessibilityLabel("发送")
         }
         .frame(height: 48)
     }

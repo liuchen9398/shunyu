@@ -1,4 +1,4 @@
-//! 本地 HTTP 服务（axum）：与 iOS 端 `0.3.x-m2` 协议兼容，version=`0.4.0-native`。
+//! 本地 HTTP 服务（axum）：与 iOS 端 `0.3.x-m2` 协议兼容；新增 `/api/text` 手机文本投送。
 
 use crate::config::VERSION;
 use crate::runtime::{ApiError, Runtime};
@@ -122,6 +122,43 @@ async fn utterance(
     }
 }
 
+async fn text(
+    State(rt): State<Arc<Runtime>>,
+    q: Result<Query<UtteranceQuery>, QueryRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    if rt.paused() {
+        return err(503, "paused", "电脑端已暂停接收");
+    }
+    let q = match q {
+        Ok(Query(q)) => q,
+        Err(_) => UtteranceQuery::default(),
+    };
+    // 文本投送默认原样（不改标点/空白）；仅显式 mode=light 时走规则整理。
+    let mode = match q.mode.unwrap_or_default().trim().to_lowercase().as_str() {
+        "light" => "light",
+        _ => "raw",
+    };
+    let auto_raw = q.auto_send.unwrap_or_default().trim().to_lowercase();
+    let auto_send = matches!(auto_raw.as_str(), "1" | "true" | "yes");
+    let template = q.template.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let text = match serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("text").and_then(|x| x.as_str()).map(|s| s.to_string()))
+    {
+        Some(t) => t,
+        None => return err(422, "invalid_json", "请求内容缺少 text"),
+    };
+    match rt.process_text(mode, auto_send, template.as_deref(), &text) {
+        Ok(v) => json_resp(200, v),
+        Err(e) => api_err(e),
+    }
+}
+
 async fn commit(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(e) = auth(&rt, &headers) {
         return e;
@@ -165,6 +202,7 @@ pub fn build_router(runtime: Arc<Runtime>) -> Router {
         .route("/", get(root))
         .route("/api/health", get(health))
         .route("/api/utterance", post(utterance))
+        .route("/api/text", post(text))
         .route("/api/commit", post(commit))
         .route("/api/cancel", post(cancel))
         .fallback(fallback)
@@ -353,7 +391,9 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.4."));
+        assert!(v["version"].as_str().unwrap().starts_with("0.5."));
+        assert_eq!(v["features"], json!(["text"]));
+        assert_eq!(v["text_max_chars"], 10000);
         let devs = env.rt.device_list();
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].id, "dev-abc");
@@ -503,6 +543,93 @@ mod tests {
         assert_eq!(st, 422);
         assert_eq!(v["error"], "empty_text");
         assert!(v["message"].as_str().unwrap().contains("整理后没有可发送的文本"));
+    }
+
+    #[test]
+    fn text_send_raw_light_and_errors() {
+        let env = start_env();
+        let req = |t: &str| serde_json::to_vec(&json!({"text": t})).unwrap();
+
+        // 鉴权
+        let (st, v) = j(env.port, "POST", "/api/text", None, &[], &req("hello"));
+        assert_eq!(st, 401);
+        assert_eq!(v["error"], "bad_token");
+
+        // 缺少 text / 非法 JSON
+        let (st, v) = j(env.port, "POST", "/api/text", Some(TOKEN), &[], b"{}");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "invalid_json");
+        let (st, v) = j(env.port, "POST", "/api/text", Some(TOKEN), &[], &req("  \n "));
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "empty_text");
+        assert_eq!(v["message"], "没有可发送的文本");
+
+        // 超长
+        let big = "a".repeat(10001);
+        let (st, v) = j(env.port, "POST", "/api/text", Some(TOKEN), &[], &req(&big));
+        assert_eq!(st, 413);
+        assert_eq!(v["error"], "text_too_large");
+        assert_eq!(v["message"], "文本过长，上限 10000 字");
+
+        // 原样发送：仅裁剪首尾空白，不改内部换行/空格/标点
+        let raw = "  第一行\n  第二行  保留  空格, 123  ";
+        let (st, v) = j(env.port, "POST", "/api/text?auto_send=1", Some(TOKEN), &[], &req(raw));
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["mode"], "raw");
+        assert_eq!(v["text"], "第一行\n  第二行  保留  空格, 123");
+        assert_eq!(v["raw_text"], "第一行\n  第二行  保留  空格, 123");
+        assert_eq!(v["sent"], true);
+        assert_eq!(v["inject"]["method"], "dry_run");
+        assert!(v["id"].as_str().unwrap().starts_with("t_"));
+        let hist = env.rt.history_list();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].text, "第一行\n  第二行  保留  空格, 123");
+        assert_eq!(hist[0].mode, "raw");
+        assert!(hist[0].sent);
+
+        // 轻整理 + 不自动粘贴（只入待发送与历史）
+        let raw2 = "嗯，我我我觉得这个方案可以，然后明天再确认一下。";
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0", Some(TOKEN), &[], &req(raw2));
+        assert_eq!(st, 200);
+        assert_eq!(v["mode"], "light");
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(v["sent"], false);
+        assert!(v.get("inject").is_none());
+        let hist = env.rt.history_list();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].text, SAMPLE_CLEAN);
+        assert!(!hist[0].sent);
+        let draft_id = v["id"].as_str().unwrap().to_string();
+        let creq = serde_json::to_vec(&json!({"id": draft_id})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &creq);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+
+        // 轻整理 + 模板
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0&template=todo", Some(TOKEN), &[], &req(raw2));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], format!("- [ ] {SAMPLE_CLEAN}"));
+        assert_eq!(v["template"], "todo");
+
+        // 重贴最近一条
+        let res = env.rt.repaste_last();
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["inject"]["method"], "dry_run");
+
+        // 暂停
+        env.rt.set_paused(true);
+        let (st, v) = j(env.port, "POST", "/api/text", Some(TOKEN), &[], &req("hi"));
+        assert_eq!(st, 503);
+        assert_eq!(v["error"], "paused");
+        env.rt.set_paused(false);
+    }
+
+    #[test]
+    fn repaste_without_history() {
+        let env = start_env();
+        let res = env.rt.repaste_last();
+        assert_eq!(res["status"], "empty");
     }
 
     #[test]

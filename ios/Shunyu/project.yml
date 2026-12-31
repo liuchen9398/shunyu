@@ -20,8 +20,8 @@ targets:
       path: Shunyu/Info.plist
       properties:
         CFBundleDisplayName: 瞬语
-        CFBundleShortVersionString: "0.3.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.5.0"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

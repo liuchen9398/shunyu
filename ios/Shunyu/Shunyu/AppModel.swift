@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     @Published var templates: [TemplateInfo] = []
     @Published var showSettings = false
     @Published var showHistory = false
+    @Published var showSend = false
     @Published var showPairing = false
 
     // MARK: - 状态机
@@ -66,6 +67,12 @@ final class AppModel: ObservableObject {
     // MARK: - 历史
     @Published var history: [HistoryItem] = []
 
+    // MARK: - 文本投送
+    @Published var sendDraft = ""
+    @Published var isSendingText = false
+    @Published var outbox: [OutboxItem] = []
+    var outboxCount: Int { outbox.count }
+
     // MARK: - 私有
     let deviceId: String
     private let defaults = UserDefaults.standard
@@ -82,6 +89,7 @@ final class AppModel: ObservableObject {
     private var interruptionObserver: NSObjectProtocol?
     private let cancelThreshold: CGFloat = 70
     private var connectedTicks = 0
+    private var flushingOutbox = false
     private static let pageAnimation = Animation.easeInOut(duration: 0.28)
 
     private enum Keys {
@@ -93,6 +101,7 @@ final class AppModel: ObservableObject {
         static let history = "history"
         static let deviceId = "deviceId"
         static let template = "template"
+        static let outbox = "outbox"
     }
 
     private enum HapticKind {
@@ -122,6 +131,10 @@ final class AppModel: ObservableObject {
         if self.keepHistory, let data = d.data(forKey: Keys.history),
            let items = try? JSONDecoder().decode([HistoryItem].self, from: data) {
             self.history = Array(items.prefix(20))
+        }
+        if let data = d.data(forKey: Keys.outbox),
+           let items = try? JSONDecoder().decode([OutboxItem].self, from: data) {
+            self.outbox = items
         }
         self.interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -217,6 +230,16 @@ final class AppModel: ObservableObject {
         withAnimation(Self.pageAnimation) { showHistory = false }
     }
 
+    func openSend() {
+        guard !isPressing, phase != .recording, phase != .processing else { return }
+        withAnimation(Self.pageAnimation) { showSend = true }
+        flushOutboxIfNeeded()
+    }
+
+    func closeSend() {
+        withAnimation(Self.pageAnimation) { showSend = false }
+    }
+
     func openRescanPairing() {
         withAnimation(Self.pageAnimation) { showPairing = true }
     }
@@ -269,6 +292,7 @@ final class AppModel: ObservableObject {
                         template = ""
                     }
                 }
+                flushOutboxIfNeeded()
                 return true
             } catch {
                 if isBadTokenError(error) {
@@ -334,6 +358,7 @@ final class AppModel: ObservableObject {
             pairing = nil
             showSettings = false
             showHistory = false
+            showSend = false
             showPairing = false
         }
         connected = false
@@ -342,6 +367,10 @@ final class AppModel: ObservableObject {
         pcPaused = false
         templates = []
         template = ""
+        outbox = []
+        persistOutbox()
+        sendDraft = ""
+        isSendingText = false
         resetToIdle()
         showToast("已移除配对")
     }
@@ -442,6 +471,110 @@ final class AppModel: ObservableObject {
         history = []
         persistHistory()
         showToast("历史已清空")
+    }
+
+    // MARK: - 文本投送
+
+    private func persistOutbox() {
+        if let data = try? JSONEncoder().encode(outbox) {
+            defaults.set(data, forKey: Keys.outbox)
+        } else {
+            defaults.removeObject(forKey: Keys.outbox)
+        }
+    }
+
+    private func enqueueOutbox(_ text: String) {
+        outbox.append(OutboxItem(id: UUID().uuidString, text: text, createdAt: Date()))
+        persistOutbox()
+    }
+
+    private func sendDidSucceed(text: String, id: String?) {
+        connected = true
+        historyAddOrUpdate(id: id ?? UUID().uuidString, text: text, mode: "raw", sent: true)
+    }
+
+    func sendDraftText() {
+        guard !isSendingText else { return }
+        let text = sendDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let client = makeClient() else {
+            showToast("还没有配对电脑，请重新扫码")
+            return
+        }
+        isSendingText = true
+        haptic(.light)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSendingText = false }
+            do {
+                let res = try await client.sendText(text: text, mode: "raw", autoSend: true)
+                if res.sent == true {
+                    self.sendDidSucceed(text: res.text ?? text, id: res.id)
+                    self.haptic(.success)
+                    self.showToast("已发送到电脑")
+                } else {
+                    let message = res.message ?? "粘贴失败，请检查电脑焦点窗口"
+                    self.historyAddOrUpdate(id: res.id ?? UUID().uuidString, text: res.text ?? text, mode: "raw", sent: false)
+                    self.haptic(.warning)
+                    self.showToast(message)
+                }
+                self.sendDraft = ""
+            } catch {
+                let kind = self.classify(error)
+                if kind == .network {
+                    self.connected = false
+                    self.enqueueOutbox(text)
+                    self.sendDraft = ""
+                    self.haptic(.warning)
+                    self.showToast("已排队，连接电脑后自动发送")
+                } else if kind == .token {
+                    self.connected = false
+                    self.pairingInvalid = true
+                    self.haptic(.error)
+                    self.showToast("配对已失效，请重新扫码配对")
+                } else {
+                    self.haptic(.error)
+                    self.showToast(self.describe(error))
+                }
+            }
+        }
+    }
+
+    func flushOutboxIfNeeded() {
+        guard !outbox.isEmpty, !flushingOutbox, !pairingInvalid, let client = makeClient() else { return }
+        flushingOutbox = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.flushingOutbox = false }
+            var sentAny = false
+            while let item = self.outbox.first {
+                do {
+                    let res = try await client.sendText(text: item.text, mode: "raw", autoSend: true)
+                    self.outbox.removeAll { $0.id == item.id }
+                    self.persistOutbox()
+                    if res.sent == true {
+                        self.sendDidSucceed(text: res.text ?? item.text, id: res.id ?? item.id)
+                        sentAny = true
+                    } else {
+                        self.historyAddOrUpdate(id: res.id ?? item.id, text: res.text ?? item.text, mode: "raw", sent: false)
+                        self.showToast(res.message ?? "粘贴失败，请检查电脑焦点窗口")
+                    }
+                } catch {
+                    let kind = self.classify(error)
+                    if kind == .token {
+                        self.pairingInvalid = true
+                        self.connected = false
+                    } else if kind == .network {
+                        self.connected = false
+                    }
+                    break
+                }
+            }
+            if sentAny {
+                self.haptic(.success)
+                self.showToast("已发送到电脑")
+            }
+        }
     }
 
     // MARK: - Toast / 触觉 / 常亮

@@ -8,13 +8,15 @@ use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
 use crate::text::clean_text;
 use chrono::Local;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub const PENDING_TTL: f64 = 120.0;
+/// 手机文本投送的长度上限（字符）。
+pub const TEXT_MAX_CHARS: usize = 10_000;
 
 struct Pending {
     text: String,
@@ -69,6 +71,7 @@ pub struct Runtime {
     history: Mutex<HistoryStore>,
     devices: Mutex<DeviceStore>,
     pending: Mutex<HashMap<String, Pending>>,
+    last_text: Mutex<Option<String>>,
     process_lock: Mutex<()>,
     paused: AtomicBool,
     model: Mutex<ModelState>,
@@ -117,6 +120,7 @@ impl Runtime {
             history: Mutex::new(history),
             devices: Mutex::new(devices),
             pending: Mutex::new(HashMap::new()),
+            last_text: Mutex::new(None),
             process_lock: Mutex::new(()),
             paused: AtomicBool::new(paused),
             model: Mutex::new(model),
@@ -441,8 +445,48 @@ impl Runtime {
             "max_seconds": cfg.max_audio_seconds,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
+            "features": ["text"],
+            "text_max_chars": TEXT_MAX_CHARS,
             "templates": self.templates_public(),
         })
+    }
+
+    fn remember_last(&self, text: &str) {
+        if !text.is_empty() {
+            if let Ok(mut last) = self.last_text.lock() {
+                *last = Some(text.to_string());
+            }
+        }
+    }
+
+    /// 重贴最近一次准备发送的文本（不重新整理、不写历史）。供全局快捷键 Ctrl+Alt+R 使用。
+    pub fn repaste_last(&self) -> Value {
+        let Some(text) = self.last_text.lock().ok().and_then(|v| v.clone()) else {
+            return json!({"ok": false, "status": "empty"});
+        };
+        let _guard = match self.process_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => return json!({"ok": false, "status": "busy", "message": "电脑正在处理上一条，请稍后重试"}),
+        };
+        let info = self.do_inject(&text);
+        let ok = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
+        if ok {
+            log::info!(
+                target: "shunyu",
+                "[repaste] ok method={}",
+                info.get("method").and_then(|v| v.as_str()).unwrap_or("")
+            );
+            json!({"ok": true, "status": "ok", "inject": Self::public_inject(&info)})
+        } else {
+            let detail = info
+                .get("detail")
+                .or_else(|| info.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let message = if detail.is_empty() { "粘贴失败".to_string() } else { format!("粘贴失败：{detail}") };
+            log::warn!(target: "shunyu", "[repaste] failed: {message}");
+            json!({"ok": false, "status": "failed", "message": message})
+        }
     }
 
     fn round1(v: f64) -> f64 {
@@ -507,6 +551,7 @@ impl Runtime {
             Local::now().format("%Y%m%d_%H%M%S"),
             &uuid::Uuid::new_v4().simple().to_string()[..4]
         );
+        self.remember_last(&text);
         let mut sent = false;
         let mut inject_info: Option<Value> = None;
         let mut message: Option<String> = None;
@@ -569,6 +614,116 @@ impl Runtime {
             auto_send,
             asr_res.duration_ms / 1000.0,
             asr_res.asr_ms,
+            clean_ms,
+            total_ms,
+            sent,
+            inject::get_foreground_title()
+        );
+        Ok(resp)
+    }
+
+    /// 手机文本投送：`raw` 仅裁剪首尾空白并原样发送；`light` 走规则整理；不走语音模型。
+    pub fn process_text(
+        &self,
+        mode: &str,
+        auto_send: bool,
+        template: Option<&str>,
+        raw_input: &str,
+    ) -> Result<Value, ApiError> {
+        let raw_text = raw_input.trim().to_string();
+        if raw_text.is_empty() {
+            return Err(ApiError::new(422, "empty_text", "没有可发送的文本"));
+        }
+        if raw_text.chars().count() > TEXT_MAX_CHARS {
+            return Err(ApiError::new(413, "text_too_large", format!("文本过长，上限 {TEXT_MAX_CHARS} 字")));
+        }
+        let _guard = match self.process_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
+        };
+        let t_start = Instant::now();
+        let (text, changes, used_template) = if mode == "light" {
+            let rules = self.effective_rules();
+            let cleaned = clean_text(&raw_text, "light", &rules, template);
+            (cleaned.text, cleaned.changes, cleaned.template)
+        } else {
+            (raw_text.clone(), BTreeMap::new(), String::new())
+        };
+        let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        if text.is_empty() {
+            return Err(ApiError::new(422, "empty_text", "没有可发送的文本"));
+        }
+        let uid = format!(
+            "t_{}_{}",
+            Local::now().format("%Y%m%d_%H%M%S"),
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        );
+        self.remember_last(&text);
+        let mut sent = false;
+        let mut inject_info: Option<Value> = None;
+        let mut message: Option<String> = None;
+        if auto_send {
+            let info = self.do_inject(&text);
+            sent = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
+            if sent {
+                self.history.lock().unwrap().add(&uid, &text, mode, true);
+            } else {
+                self.add_pending(&uid, &text);
+                self.history.lock().unwrap().add(&uid, &text, mode, false);
+                let detail = info
+                    .get("detail")
+                    .or_else(|| info.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let mut m = if detail.is_empty() {
+                    "自动粘贴失败，文本已暂存，可在手机上复制或重试".to_string()
+                } else {
+                    format!("自动粘贴失败：{detail}")
+                };
+                if info.get("clipboard_fallback").and_then(|v| v.as_bool()) == Some(true) {
+                    m.push_str("（文本已保留在电脑剪贴板）");
+                }
+                message = Some(m);
+            }
+            inject_info = Some(info);
+        } else {
+            self.add_pending(&uid, &text);
+            self.history.lock().unwrap().add(&uid, &text, mode, false);
+        }
+        self.gc_pending();
+        let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        let timings = json!({
+            "clean_ms": Self::round2(clean_ms),
+            "total_ms": Self::round1(total_ms),
+        });
+        let mut resp = json!({
+            "ok": true,
+            "id": uid,
+            "raw_text": raw_text,
+            "text": text,
+            "mode": mode,
+            "auto_send": auto_send,
+            "sent": sent,
+            "timings": timings,
+            "changes": changes,
+        });
+        if !used_template.is_empty() {
+            resp["template"] = json!(used_template);
+        }
+        if let Some(info) = &inject_info {
+            resp["inject"] = Self::public_inject(info);
+        }
+        if let Some(m) = message {
+            resp["message"] = json!(m);
+        }
+        log::info!(
+            target: "shunyu",
+            "[text] id={} mode={} tpl={} auto_send={} chars={} clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
+            resp["id"].as_str().unwrap_or(""),
+            mode,
+            if used_template.is_empty() { "-" } else { used_template.as_str() },
+            auto_send,
+            resp["text"].as_str().map(|s| s.chars().count()).unwrap_or(0),
             clean_ms,
             total_ms,
             sent,

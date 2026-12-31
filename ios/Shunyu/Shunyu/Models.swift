@@ -74,7 +74,16 @@ struct HealthInfo: Decodable {
     let paused: Bool?
     let max_seconds: Int?
     let default_mode: String?
+    let features: [String]?
+    let text_max_chars: Int?
     let templates: [TemplateInfo]?
+}
+
+/// 离线待发送队列项（手机文本投送）。
+struct OutboxItem: Codable, Identifiable, Equatable {
+    let id: String
+    let text: String
+    let createdAt: Date
 }
 
 struct UtteranceResponse: Decodable {

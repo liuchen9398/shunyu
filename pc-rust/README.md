@@ -1,4 +1,4 @@
-# 瞬语 — Windows 原生客户端（Rust，`0.4.0-native`）
+# 瞬语 — Windows 原生客户端（Rust，`0.5.0-native`）
 
 > 阶段 2.1：用 **Rust + egui/eframe** 重写的原生 Windows 桌面客户端，替代 Python 托盘版作为当前主客户端。
 > 与 iOS「瞬语」`0.3.0` 的 `0.3.x-m2` HTTP 协议完全兼容；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对、iOS 端不用改**。
@@ -20,7 +20,8 @@
   - 菜单：打开主窗口、暂停接收（`Ctrl+Alt+Space`，勾选）、最近历史（N 条新）、配对新设备…、词典与热词…、设置…、导出诊断日志…、打开日志目录、开机自启（勾选）、退出
   - 左键单击/双击托盘图标打开主窗口；**关闭主窗口 = 隐藏到托盘**，托盘「退出」才真正退出；`--minimized` 启动时只显示托盘
   - 单实例（与 Python 版共用 `Local\ShunyuTrayMutex`）：再次启动会唤起已有窗口
-- **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收（可在设置里关闭）
+- **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收、`Ctrl+Alt+R` 重贴最近一条（可在设置里关闭）
+- **手机文字投送**：`POST /api/text`（默认原样，仅裁剪首尾空白；`mode=light` 走规则整理）；iOS 顶栏发送入口（粘贴/发送）、离线队列自动重试
 - **自动粘贴**：剪贴板 + Ctrl+V（智能恢复：仅当剪贴板仍是本次文本才恢复），失败回退 SendInput Unicode 逐字；失败诊断（管理员目标窗口 `elevated_target` / `sendinput_failed`、前台进程、文本保留在剪贴板）
 - **规则整理**：Rust 移植自 Python M2 版本（口头禅、重复合并、保护词、语音口令 `换行 / 新段落 / 删除上一句`、词典纠错、场景模板、中英空格、异常语种字符清理、句末句号、长度回退），正则带缓存（规则整理约 **2 ms**）；`rules.yaml` 缺失自动生成、旧版自动补齐、词典写回保留注释
 - **模型**：SenseVoiceSmall int8（sherpa-onnx 官方 Rust API `sherpa-onnx = 2.0.4`，静态链接）；预热（0.5 s 静音解码）默认开启
@@ -50,20 +51,20 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 1. `cargo test --release`（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
-3. 读取 `VERSION`（如 `0.4.0-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
-4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.4.0-native.exe`，保留 30 天）。
+3. 读取 `VERSION`（如 `0.5.0-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
+4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.5.0-native.exe`，保留 30 天）。
 
 云构建成功后把产物下载到 `dist`（agent 每次自动执行）：
 
 ```powershell
 gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
-# 得到 pc-rust\dist\Shunyu-0.4.0-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
+# 得到 pc-rust\dist\Shunyu-0.5.0-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
 ```
 
 ### 版本号
 
-- 唯一来源：`pc-rust/VERSION`（当前 `0.4.0-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.4.1-native`、`0.4.2-native`…）。
-- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.4.0-native`）。
+- 唯一来源：`pc-rust/VERSION`（当前 `0.5.0-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.5.1-native`、`0.5.2-native`…）。
+- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.5.0-native`）。
 - 版本号字符串只影响展示与 `version` 字段值，不改变 HTTP 协议结构（iOS 仍按 `0.3.x-m2` 兼容）。
 
 ### 本地构建（仅在明确需要时）
@@ -94,8 +95,9 @@ cargo clean
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | `ok/version("0.4.0-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds/default_mode/dry_run/templates` |
+| GET | `/api/health` | `ok/version("0.5.0-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds/default_mode/dry_run/features(["text"])/text_max_chars(10000)/templates` |
 | POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`；返回 `id/raw_text/text/mode/auto_send/sent/timings/changes`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`） |
+| POST | `/api/text?mode=raw\|light&auto_send=0\|1&template=<id>` | 请求体 = JSON `{"text":"…"}`（上限 10000 字）；`raw`（默认）仅裁剪首尾空白原样发送、`light` 走规则整理；返回结构同上，`id` 前缀 `t_`；文本记录进历史。错误：`422 invalid_json/empty_text`、`413 text_too_large`、`503 paused`、`409 busy`；不走语音模型 |
 | POST | `/api/commit` | `{"id":"..."}`；120 秒内有效；失败保留待发送可重试 |
 | POST | `/api/cancel` | `{"id":"..."}`；丢弃待发送并从历史移除 |
 
@@ -108,7 +110,7 @@ cargo clean
 ```
 pc-rust/
 ├─ Cargo.toml / Cargo.lock
-├─ VERSION                  PC 版本号唯一来源（0.4.0-native）
+├─ VERSION                  PC 版本号唯一来源（0.5.0-native）
 ├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源
 ├─ README.md
 ├─ dist/Shunyu.exe          最新运行用 exe；dist/Shunyu-<VERSION>.exe 为云构建带版本产物（gitignore）
@@ -137,6 +139,6 @@ pc-rust/
 - 托盘菜单点击、托盘左键打开窗口、`--minimized` 启动、管理员窗口粘贴失败提示这几条代码路径已实现，但自动化未模拟真实鼠标点击托盘菜单；建议人工点一次确认。
 - exe 未嵌入文件图标/版本资源（窗口与托盘图标已内嵌；资源管理器里 exe 显示默认图标）；后续可用 `winres`/rc 补上。
 - 单文件未签名，首次运行可能触发 SmartScreen；模型不内嵌，需保留模型目录（或修改 `config.json` 的 `model_dir`）。
-- 监听地址/端口/线程数/预热修改保存后需重启 `Shunyu.exe` 生效（界面会提示）；全局快捷键固定 `Ctrl+Alt+Space`（可开关）。
+- 监听地址/端口/线程数/预热修改保存后需重启 `Shunyu.exe` 生效（界面会提示）；全局快捷键固定 `Ctrl+Alt+Space`（暂停/恢复）与 `Ctrl+Alt+R`（重贴最近一条），可一起开关。
 - 场景模板/更多口令仍通过编辑 `rules.yaml` + 「重新加载规则」配置；词典有可视化界面。
 - 依赖 GPU/OpenGL（egui glow 后端）；极端无 OpenGL 驱动的远程桌面环境可能无法渲染界面。

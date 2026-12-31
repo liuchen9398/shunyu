@@ -106,6 +106,19 @@ struct APIClient {
         return res
     }
 
+    func sendText(text: String, mode: String = "raw", autoSend: Bool = true) async throws -> UtteranceResponse {
+        let auto = autoSend ? "1" : "0"
+        let path = "/api/text?mode=\(mode)&auto_send=\(auto)"
+        let body = try JSONSerialization.data(withJSONObject: ["text": text])
+        let req = try makeRequest(path: path, method: "POST", contentType: "application/json", body: body, timeout: 15)
+        let (data, http) = try await send(req)
+        try checkOK(data, http)
+        guard let res = try? JSONDecoder().decode(UtteranceResponse.self, from: data) else {
+            throw ShunyuError.decoding
+        }
+        return res
+    }
+
     func commit(id: String) async throws -> CommitResponse {
         let body = try JSONSerialization.data(withJSONObject: ["id": id])
         let req = try makeRequest(path: "/api/commit", method: "POST", contentType: "application/json", body: body, timeout: 10)
