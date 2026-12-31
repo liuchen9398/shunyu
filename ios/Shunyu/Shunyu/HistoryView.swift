@@ -37,7 +37,7 @@ struct HistoryView: View {
         ZStack {
             HStack {
                 Button {
-                    model.showHistory = false
+                    model.closeHistory()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))

@@ -48,7 +48,7 @@ struct PairingView: View {
             ZStack {
                 HStack {
                     Button {
-                        model.showPairing = false
+                        model.closeRescanPairing()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "chevron.left")

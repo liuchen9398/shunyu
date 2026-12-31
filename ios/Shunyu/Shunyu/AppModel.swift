@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -9,7 +10,10 @@ final class AppModel: ObservableObject {
     @Published var pairing: PairConfig?
     @Published var connected = false
     @Published var connecting = false
+    @Published var pairingInvalid = false
+    @Published var pcPaused = false
     @Published var pcName = "电脑"
+    @Published var templates: [TemplateInfo] = []
     @Published var showSettings = false
     @Published var showHistory = false
     @Published var showPairing = false
@@ -54,6 +58,10 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// 场景模板 id（空 = 不套用）；模板列表由电脑端 /api/health 下发。
+    @Published var template: String {
+        didSet { defaults.set(template, forKey: Keys.template) }
+    }
 
     // MARK: - 历史
     @Published var history: [HistoryItem] = []
@@ -73,6 +81,8 @@ final class AppModel: ObservableObject {
     private var sentResetTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
     private let cancelThreshold: CGFloat = 70
+    private var connectedTicks = 0
+    private static let pageAnimation = Animation.easeInOut(duration: 0.28)
 
     private enum Keys {
         static let sendDirect = "sendDirect"
@@ -82,6 +92,7 @@ final class AppModel: ObservableObject {
         static let keepHistory = "keepHistory"
         static let history = "history"
         static let deviceId = "deviceId"
+        static let template = "template"
     }
 
     private enum HapticKind {
@@ -107,6 +118,7 @@ final class AppModel: ObservableObject {
         self.keepScreenOn = d.object(forKey: Keys.keepScreenOn) as? Bool ?? true
         self.hapticsEnabled = d.object(forKey: Keys.hapticsEnabled) as? Bool ?? true
         self.keepHistory = d.object(forKey: Keys.keepHistory) as? Bool ?? true
+        self.template = d.string(forKey: Keys.template) ?? ""
         if self.keepHistory, let data = d.data(forKey: Keys.history),
            let items = try? JSONDecoder().decode([HistoryItem].self, from: data) {
             self.history = Array(items.prefix(20))
@@ -130,7 +142,12 @@ final class AppModel: ObservableObject {
     var addressText: String { pairing?.addressText ?? "" }
     var modeLabel: String { cleanMode == "raw" ? "原样" : "轻整理" }
     var resultModeLabel: String { resultMode == "raw" ? "原样" : "轻整理" }
-    var isTokenError: Bool { errorKind == .token }
+    var isTokenError: Bool { errorKind == .token || pairingInvalid }
+    var templateName: String? {
+        guard !template.isEmpty else { return nil }
+        return templates.first(where: { $0.id == template })?.name
+    }
+    var templateValueText: String { template.isEmpty ? "不套用" : (templateName ?? "已选择模板") }
 
     var canRetry: Bool {
         switch errorRetry {
@@ -141,18 +158,20 @@ final class AppModel: ObservableObject {
 
     var connectionText: String {
         if connecting { return "连接中…" }
-        if connected { return "已连接 · \(pcName)" }
+        if pairingInvalid { return "配对已失效 · 点此重扫" }
+        if connected { return pcPaused ? "已连接 · \(pcName) · 已暂停" : "已连接 · \(pcName)" }
         return "未连接 · 点此重试"
     }
 
     var metaText: String {
+        let tpl = templateName.map { "\($0) · " } ?? ""
         switch phase {
         case .preview, .sent:
-            return "\(resultModeLabel) · \(currentText.count) 字"
+            return "\(tpl)\(resultModeLabel) · \(currentText.count) 字"
         case .error:
             return isTokenError ? "配对失效" : "出错了"
         default:
-            return "\(modeLabel) · 中文"
+            return "\(tpl)\(modeLabel) · 中文"
         }
     }
 
@@ -179,8 +198,49 @@ final class AppModel: ObservableObject {
         if pairing != nil { checkHealth() }
     }
 
+    // MARK: - 页面导航（统一带过渡动画）
+
+    func openSettings() {
+        guard !isPressing else { return }
+        withAnimation(Self.pageAnimation) { showSettings = true }
+    }
+
+    func closeSettings() {
+        withAnimation(Self.pageAnimation) { showSettings = false }
+    }
+
+    func openHistory() {
+        withAnimation(Self.pageAnimation) { showHistory = true }
+    }
+
+    func closeHistory() {
+        withAnimation(Self.pageAnimation) { showHistory = false }
+    }
+
+    func openRescanPairing() {
+        withAnimation(Self.pageAnimation) { showPairing = true }
+    }
+
+    func closeRescanPairing() {
+        withAnimation(Self.pageAnimation) { showPairing = false }
+    }
+
     func checkHealth() {
+        if pairingInvalid {
+            openRescanPairing()
+            return
+        }
         Task { _ = await refreshHealth(announceFailure: false) }
+    }
+
+    private func isTransportError(_ error: Error) -> Bool {
+        if let e = error as? ShunyuError, case .transport = e { return true }
+        return false
+    }
+
+    private func isBadTokenError(_ error: Error) -> Bool {
+        guard let e = error as? ShunyuError, case .http(_, let code, _) = e else { return false }
+        return code == "bad_token"
     }
 
     @discardableResult
@@ -192,34 +252,74 @@ final class AppModel: ObservableObject {
         if connecting { return connected }
         connecting = true
         defer { connecting = false }
-        do {
-            let info = try await client.health()
-            connected = true
-            if let name = info.pc_name, !name.isEmpty {
-                pcName = name
-            } else {
-                pcName = cfg.name
+        for attempt in 0..<2 {
+            do {
+                let info = try await client.health()
+                connected = true
+                pairingInvalid = false
+                pcPaused = info.paused ?? false
+                if let name = info.pc_name, !name.isEmpty {
+                    pcName = name
+                } else {
+                    pcName = cfg.name
+                }
+                if let list = info.templates {
+                    templates = list
+                    if !template.isEmpty && !list.contains(where: { $0.id == template }) {
+                        template = ""
+                    }
+                }
+                return true
+            } catch {
+                if isBadTokenError(error) {
+                    connected = false
+                    pairingInvalid = true
+                    pcPaused = false
+                    if announceFailure { showToast("配对已失效，请重新扫码配对") }
+                    return false
+                }
+                // 网络抖动重试一次（间隔 0.45 秒）
+                if attempt == 0, isTransportError(error) {
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    continue
+                }
+                break
             }
-            return true
-        } catch {
-            connected = false
-            if announceFailure { showToast("已保存配对，但暂时连不上电脑") }
-            return false
         }
+        connected = false
+        pcPaused = false
+        if announceFailure {
+            showToast(pairingInvalid ? "配对已失效，请重新扫码配对" : "已保存配对，但暂时连不上电脑")
+        }
+        return false
     }
 
     func periodicReconnect() {
-        guard pairing != nil, !connected, !connecting, phase != .processing, phase != .recording else { return }
-        Task { _ = await refreshHealth() }
+        guard pairing != nil, !connecting, phase != .processing, phase != .recording else { return }
+        if pairingInvalid { return }
+        if !connected {
+            connectedTicks = 0
+            Task { _ = await refreshHealth() }
+            return
+        }
+        // 已连接时每 30 秒（5 个 6 秒周期）轻量刷新一次，同步暂停/模板变化
+        connectedTicks += 1
+        if connectedTicks >= 5 {
+            connectedTicks = 0
+            Task { _ = await refreshHealth() }
+        }
     }
 
     func savePairing(_ config: PairConfig) {
-        pairing = config
+        withAnimation(.easeInOut(duration: 0.3)) {
+            pairing = config
+            showPairing = false
+        }
         PairingStore.save(config)
         pcName = config.name
         connected = false
-        connecting = false
-        showPairing = false
+        pairingInvalid = false
+        pcPaused = false
         resetToIdle()
         haptic(.success)
         Task { _ = await refreshHealth(announceFailure: true) }
@@ -230,14 +330,25 @@ final class AppModel: ObservableObject {
         sentResetTask?.cancel()
         sentResetTask = nil
         PairingStore.clear()
-        pairing = nil
+        withAnimation(Self.pageAnimation) {
+            pairing = nil
+            showSettings = false
+            showHistory = false
+            showPairing = false
+        }
         connected = false
         connecting = false
-        showSettings = false
-        showHistory = false
-        showPairing = false
+        pairingInvalid = false
+        pcPaused = false
+        templates = []
+        template = ""
         resetToIdle()
         showToast("已移除配对")
+    }
+
+    func setTemplate(_ id: String) {
+        template = id
+        haptic(.light)
     }
 
     func resetToIdle() {
@@ -572,7 +683,7 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            let res = try await client.utterance(wav: data, mode: mode, autoSend: direct)
+            let res = try await client.utterance(wav: data, mode: mode, autoSend: direct, template: template)
             guard let text = res.text, !text.isEmpty else {
                 setError("识别失败，请再说一次", kind: .recognition, retry: .upload(data))
                 return
@@ -678,6 +789,8 @@ final class AppModel: ObservableObject {
         elapsed = 0
         level = 0
         if kind == .network || kind == .token { connected = false }
+        if kind == .token { pairingInvalid = true }
+        if kind == .paused { pcPaused = true }
         haptic(.error)
         updateIdleTimer()
     }
@@ -837,8 +950,8 @@ final class AppModel: ObservableObject {
 
     func appDidBecomeActive() {
         updateIdleTimer()
-        if pairing != nil && !connected {
-            periodicReconnect()
+        if pairing != nil {
+            Task { _ = await refreshHealth() }
         }
     }
 

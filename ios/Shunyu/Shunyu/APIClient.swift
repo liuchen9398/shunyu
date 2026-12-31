@@ -59,7 +59,7 @@ struct APIClient {
                 throw ShunyuError.transport("电脑响应超时，请检查电脑端是否正常运行")
             case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
                  .networkConnectionLost, .notConnectedToInternet:
-                throw ShunyuError.transport("未连接到电脑，请检查是否同一 Wi‑Fi 且电脑客户端已启动")
+                throw ShunyuError.transport("未连接到电脑，请检查同一 Wi‑Fi 与电脑客户端；若电脑 IP 变化请重新扫码配对")
             default:
                 throw ShunyuError.transport("网络错误：\(error.localizedDescription)")
             }
@@ -88,9 +88,15 @@ struct APIClient {
         return info
     }
 
-    func utterance(wav: Data, mode: String, autoSend: Bool) async throws -> UtteranceResponse {
+    func utterance(wav: Data, mode: String, autoSend: Bool, template: String = "") async throws -> UtteranceResponse {
         let auto = autoSend ? "1" : "0"
-        let path = "/api/utterance?mode=\(mode)&auto_send=\(auto)"
+        var path = "/api/utterance?mode=\(mode)&auto_send=\(auto)"
+        if !template.isEmpty {
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+            if let enc = template.addingPercentEncoding(withAllowedCharacters: allowed), !enc.isEmpty {
+                path += "&template=\(enc)"
+            }
+        }
         let req = try makeRequest(path: path, method: "POST", contentType: "audio/wav", body: wav, timeout: 40)
         let (data, http) = try await send(req)
         try checkOK(data, http)

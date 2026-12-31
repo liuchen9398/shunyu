@@ -62,6 +62,11 @@ struct HistoryItem: Codable, Identifiable, Equatable {
 
 // MARK: - 接口模型
 
+struct TemplateInfo: Decodable, Identifiable, Equatable {
+    let id: String
+    let name: String
+}
+
 struct HealthInfo: Decodable {
     let ok: Bool?
     let version: String?
@@ -69,6 +74,7 @@ struct HealthInfo: Decodable {
     let paused: Bool?
     let max_seconds: Int?
     let default_mode: String?
+    let templates: [TemplateInfo]?
 }
 
 struct UtteranceResponse: Decodable {

@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showUnpairConfirm = false
     @State private var showVoiceInfo = false
+    @State private var showTemplatePicker = false
 
     var body: some View {
         ScrollView {
@@ -28,7 +29,16 @@ struct SettingsView: View {
         .alert("语音口令", isPresented: $showVoiceInfo) {
             Button("知道了", role: .cancel) { }
         } message: {
-            Text("说“换行”插入换行，“新段落”插入空行。口令由电脑端 rules.yaml 控制。")
+            Text("说“换行”插入换行，“新段落”插入空行，“删除上一句”丢弃刚说的最后一句。口令由电脑端 rules.yaml 控制。")
+        }
+        .confirmationDialog("场景模板", isPresented: $showTemplatePicker, titleVisibility: .visible) {
+            Button("不套用") { model.setTemplate("") }
+            ForEach(model.templates) { tpl in
+                Button(tpl.name) { model.setTemplate(tpl.id) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("模板由电脑端 rules.yaml 的 templates 定义，套用在整理后的文本外层。")
         }
     }
 
@@ -38,7 +48,7 @@ struct SettingsView: View {
         ZStack {
             HStack {
                 Button {
-                    model.showSettings = false
+                    model.closeSettings()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))
@@ -98,7 +108,7 @@ struct SettingsView: View {
             deviceRow
             divider
             rowButton(title: "重新扫码配对", icon: "qrcode.viewfinder") {
-                model.showPairing = true
+                model.openRescanPairing()
             }
             divider
             rowButton(title: "移除配对", icon: "xmark") {
@@ -161,6 +171,14 @@ struct SettingsView: View {
                 model.cycleCleanMode()
             }
             divider
+            tapRow(title: "场景模板", value: model.templateValueText) {
+                if model.templates.isEmpty {
+                    model.showToast(model.connected ? "电脑端暂未配置模板" : "连接电脑后可选择场景模板")
+                } else {
+                    showTemplatePicker = true
+                }
+            }
+            divider
             plainRow(title: "语言", value: "中文普通话")
             divider
             tapRow(title: "语音口令", value: "换行 / 新段落") {
@@ -190,7 +208,7 @@ struct SettingsView: View {
             }
             divider
             tapRow(title: "保留历史记录", value: model.keepHistory ? "20 条" : "已关闭") {
-                model.showHistory = true
+                model.openHistory()
             }
         }
     }
@@ -199,7 +217,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         VStack(spacing: 0) {
-            plainRow(title: "版本", value: "0.2.0 · 体验版")
+            plainRow(title: "版本", value: "0.3.0 · 体验版")
             divider
             plainRow(title: "型号", value: "SHUNYU SY-01")
         }

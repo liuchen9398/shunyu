@@ -19,16 +19,23 @@ struct RootView: View {
             MetalBackground()
             if model.pairing == nil {
                 PairingView(mode: .initial)
-            } else if model.showHistory {
-                HistoryView()
-            } else if model.showSettings {
-                SettingsView()
+                    .transition(.opacity)
+                    .zIndex(1)
             } else {
                 HomeView()
+                    .transition(.opacity)
+                    .zIndex(0)
+                if model.showSettings {
+                    pageLayer { SettingsView() }
+                        .zIndex(3)
+                }
+                if model.showHistory {
+                    pageLayer { HistoryView() }
+                        .zIndex(4)
+                }
             }
             if model.showPairing && model.pairing != nil {
-                PairingView(mode: .reScan)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                pageLayer { PairingView(mode: .reScan) }
                     .zIndex(10)
             }
             ToastOverlay()
@@ -44,9 +51,21 @@ struct RootView: View {
                 model.appDidEnterBackground()
             }
         }
-        .onReceive(Timer.publish(every: 12, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(Timer.publish(every: 6, on: .main, in: .common).autoconnect()) { _ in
             model.periodicReconnect()
         }
+    }
+
+    /// 二级页面统一使用不透明背景 + 从右滑入过渡，避免透出下层页面造成重叠观感。
+    private func pageLayer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ZStack {
+            MetalBackground()
+            content()
+        }
+        .transition(.asymmetric(
+            insertion: .move(edge: .trailing).combined(with: .opacity),
+            removal: .move(edge: .trailing).combined(with: .opacity)
+        ))
     }
 }
 

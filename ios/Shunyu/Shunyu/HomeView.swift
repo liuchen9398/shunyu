@@ -55,27 +55,6 @@ struct TopBarView: View {
                 .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.18)))
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(Palette.brass.opacity(0.55), lineWidth: 1))
             Spacer(minLength: 4)
-            Button {
-                model.showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Palette.ivory)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        Circle().fill(
-                            LinearGradient(
-                                colors: [Color(hex: 0xfaf3e2).opacity(0.15), Color(hex: 0xfaf3e2).opacity(0.04), Color.black.opacity(0.16)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    )
-                    .overlay(Circle().stroke(Palette.line, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.30), radius: 8, x: 0, y: 6)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("设置")
         }
         .frame(height: 48)
     }
@@ -270,7 +249,8 @@ struct StatusLineView: View {
 
     private var statusColor: Color {
         if model.connecting { return Palette.yellow }
-        if model.connected { return Palette.green }
+        if model.pairingInvalid { return Palette.red }
+        if model.connected { return model.pcPaused ? Palette.amber : Palette.green }
         return Color(hex: 0x3b4a41)
     }
 
@@ -307,13 +287,25 @@ struct StatusLineView: View {
                 PillView(text: model.isTokenError ? "需重新配对" : "出错了", color: Palette.red, border: Palette.red.opacity(0.45), background: Palette.red.opacity(0.10))
             }
         case .idle:
-            HStack(spacing: 10) {
-                ChipView(text: "CH 01")
-                Text("00:00")
-                    .font(.tech(12, .medium))
-                    .tracking(1.2)
-                    .foregroundStyle(Palette.muted)
-                    .frame(width: 44, alignment: .trailing)
+            if model.pairingInvalid {
+                HStack(spacing: 10) {
+                    ChipView(text: "CH 01")
+                    PillView(text: "需重新配对", color: Palette.red, border: Palette.red.opacity(0.45), background: Palette.red.opacity(0.10))
+                }
+            } else if model.connected && model.pcPaused {
+                HStack(spacing: 10) {
+                    ChipView(text: "CH 01")
+                    PillView(text: "电脑已暂停", color: Palette.amberHi, border: Palette.amber.opacity(0.45), background: Palette.amber.opacity(0.10))
+                }
+            } else {
+                HStack(spacing: 10) {
+                    ChipView(text: "CH 01")
+                    Text("00:00")
+                        .font(.tech(12, .medium))
+                        .tracking(1.2)
+                        .foregroundStyle(Palette.muted)
+                        .frame(width: 44, alignment: .trailing)
+                }
             }
         }
     }
@@ -368,6 +360,7 @@ struct DisplayCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
         .frame(height: 170)
+        .animation(.easeInOut(duration: 0.2), value: model.phase)
     }
 
     private var tagText: String {
@@ -570,6 +563,7 @@ struct ActionAreaView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .animation(.easeInOut(duration: 0.22), value: model.phase)
     }
 }
 
@@ -701,7 +695,7 @@ struct ErrorActionsView: View {
         Group {
             if model.isTokenError {
                 Button {
-                    model.showPairing = true
+                    model.openRescanPairing()
                 } label: {
                     PrimaryActionLabel(title: "重新扫码配对", icon: "qrcode.viewfinder")
                 }
@@ -743,12 +737,12 @@ struct PTTZoneView: View {
         ZStack {
             HStack {
                 SideButtonView(title: "记录", icon: "clock") {
-                    model.showHistory = true
+                    model.openHistory()
                 }
                 .disabled(model.phase == .recording || model.phase == .processing)
                 Spacer()
                 SideButtonView(title: "设置", icon: "slider.horizontal.3") {
-                    model.showSettings = true
+                    model.openSettings()
                 }
                 .disabled(model.isPressing)
             }
