@@ -34,6 +34,7 @@ DOUBLE_TOKENS = [
 ]
 
 COMMAND_MAP = {"新段落": "\n\n", "换行": "\n"}
+DELETE_LAST_TOKEN = "__delete_last_sentence__"
 
 EMOJI_RE = re.compile(
     "[" 
@@ -43,7 +44,19 @@ EMOJI_RE = re.compile(
     "\uFE0F\u200D"
     "]"
 )
+# 识别异常时偶尔混入的其他语种字符（希伯来/阿拉伯/印度诸文字/泰/藏/缅甸/高棉）
+OTHER_SCRIPTS_RE = re.compile(
+    "["
+    "\u0590-\u08FF"
+    "\u0900-\u0DFF"
+    "\u0E00-\u0EFF"
+    "\u0F00-\u0FFF"
+    "\u1000-\u109F"
+    "\u1780-\u17FF"
+    "]"
+)
 TAG_RE = re.compile(r"<\|[^|>]*\|>")
+SENTENCE_END = "。！？!?…\n"
 
 DEFAULT_RULES: dict[str, Any] = {
     "fillers": True,
@@ -51,10 +64,12 @@ DEFAULT_RULES: dict[str, Any] = {
     "commands": True,
     "punctuation": True,
     "dictionary": [],
+    "templates": [],
     "max_chars": 500,
     "add_final_period": True,
     "space_between_cjk_and_ascii": True,
     "strip_emoji": True,
+    "strip_other_scripts": True,
     "filler_words": DEFAULT_FILLERS,
     "protect_words": [],
 }
@@ -65,6 +80,67 @@ class CleanResult:
     text: str
     raw: str
     changes: dict[str, int] = field(default_factory=dict)
+    template: str = ""
+
+
+def _apply_delete_last(text: str, changes: dict[str, int]) -> str:
+    """处理“删除上一句”口令：仅在句首或标点/空白后独立出现时生效。"""
+    pattern = re.compile(
+        r"(^|[。！？.!?，,、；;：:\n\s])[，,、；;：:\s]*删除上一句[，,、。！？.!?；;：:\s]*"
+    )
+    for _ in range(10):
+        m = pattern.search(text)
+        if not m:
+            break
+        boundary = m.group(1)
+        before = text[: m.start()]
+        if boundary and boundary not in " \t\r\n，,、；;：:":
+            # 句末标点属于上一句，也一并作为被删除句的一部分
+            pass
+        elif boundary:
+            before += boundary
+        tail = text[m.end():]
+
+        trimmed = before.rstrip(" \t\r\n，,、；;：:")
+        keep = ""
+        if trimmed:
+            if trimmed[-1] in SENTENCE_END:
+                search = trimmed[:-1].rstrip(" \t\r\n，,、；;：:")
+                cut = -1
+                for idx in range(len(search) - 1, -1, -1):
+                    if search[idx] in SENTENCE_END:
+                        cut = idx
+                        break
+                keep = search[: cut + 1].rstrip() if cut >= 0 else ""
+            else:
+                cut = -1
+                for idx in range(len(trimmed) - 1, -1, -1):
+                    if trimmed[idx] in SENTENCE_END:
+                        cut = idx
+                        break
+                keep = trimmed[: cut + 1].rstrip() if cut >= 0 else ""
+        tail = tail.lstrip(" \t\r\n，,、；;：:")
+        if keep and tail:
+            sep = "" if (keep[-1] in " \t\r\n" or tail[0] in " \t\r\n。！？.!?，,、；;：:") else " "
+            text = keep + sep + tail
+        else:
+            text = (keep + tail).strip(" \t\r\n，,、；;：:")
+        text = re.sub(r"[，,、；;：:]+\s*(?=[。！？.!?])", "", text)
+        changes["commands"] = changes.get("commands", 0) + 1
+    return text.strip()
+
+
+def _apply_template(text: str, template_id: str | None, cfg: dict[str, Any]) -> tuple[str, str]:
+    """套用场景模板（纯字符串 {text} 占位）；未知模板原样返回。"""
+    if not template_id or not text:
+        return text, ""
+    for tpl in cfg.get("templates") or []:
+        if isinstance(tpl, dict) and tpl.get("id") == template_id:
+            fmt = str(tpl.get("format") or "")
+            if "{text}" in fmt:
+                return fmt.replace("{text}", text), template_id
+            break
+    return text, ""
 
 
 def _count_sub(pattern: re.Pattern, repl, text: str, changes: dict[str, int], name: str):
@@ -102,10 +178,16 @@ def _merge_repeats(text: str, changes: dict[str, int]) -> str:
     return text
 
 
-def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = None) -> CleanResult:
+def clean_text(
+    raw: str,
+    mode: str = "light",
+    rules: dict[str, Any] | None = None,
+    template: str | None = None,
+) -> CleanResult:
     """规则整理入口。
 
     mode: "raw" 只做清洗（去特殊标记/表情/首尾空白）；"light" 走轻整理流水线。
+    template: 可选场景模板 id（来自 rules 的 templates 列表），在整理结果外层套用。
     """
     cfg = dict(DEFAULT_RULES)
     # 允许用户配置覆盖（例如 protect_words 追加）
@@ -129,11 +211,17 @@ def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = Non
         if m:
             changes["strip_emoji"] = len(m)
         text = EMOJI_RE.sub("", text)
+    if cfg.get("strip_other_scripts", True):
+        m = OTHER_SCRIPTS_RE.findall(text)
+        if m:
+            changes["strip_other_scripts"] = len(m)
+        text = OTHER_SCRIPTS_RE.sub("", text)
     text = re.sub(r"[ \t\u3000]+", " ", text)
     text = re.sub(r" *\n *", "\n", text).strip()
 
     if mode == "raw":
-        return CleanResult(text=text, raw=original_raw, changes=changes)
+        text, used_tpl = _apply_template(text, template, cfg)
+        return CleanResult(text=text, raw=original_raw, changes=changes, template=used_tpl)
 
     if not text:
         return CleanResult(text="", raw=original_raw, changes=changes)
@@ -151,7 +239,11 @@ def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = Non
     # 步骤 1：语音口令
     if cfg.get("commands", True):
         command_map = cfg.get("command_map") or COMMAND_MAP
+        if DELETE_LAST_TOKEN in command_map.values():
+            text = _apply_delete_last(text, changes)
         for cmd, rep in command_map.items():
+            if rep == DELETE_LAST_TOKEN:
+                continue
             if cmd == "换行":
                 pattern = re.compile(r"(?<!不)换行(?!符|行)")
             else:
@@ -222,8 +314,13 @@ def clean_text(raw: str, mode: str = "light", rules: dict[str, Any] | None = Non
 
     # 步骤 6：长度保护 / 空保护
     max_chars = int(cfg.get("max_chars", 500))
+    if not text and changes.get("commands"):
+        # 口令把内容全部删掉（如“删除上一句”删空了）→ 返回空，交由服务端提示未识别
+        return CleanResult(text="", raw=original_raw, changes=changes)
     if not text or len(text) > max_chars:
         fallback = re.sub(r"\s+", " ", original_raw).strip()
-        return CleanResult(text=fallback[:max_chars], raw=original_raw, changes={**changes, "fallback": 1})
+        fallback, used_tpl = _apply_template(fallback[:max_chars], template, cfg)
+        return CleanResult(text=fallback, raw=original_raw, changes={**changes, "fallback": 1}, template=used_tpl)
 
-    return CleanResult(text=text, raw=original_raw, changes=changes)
+    text, used_tpl = _apply_template(text, template, cfg)
+    return CleanResult(text=text, raw=original_raw, changes=changes, template=used_tpl)

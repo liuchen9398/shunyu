@@ -20,7 +20,7 @@ from . import autostart, firewall
 from .config import VERSION, list_local_ips
 from .injector import set_clipboard_text
 from .pairing import build_pair_uri
-from .rules import ensure_rules_file
+from .rules import ensure_rules_file, read_dictionary, update_dictionary
 from .runtime import Runtime
 
 logger = logging.getLogger("shunyu")
@@ -150,8 +150,8 @@ def _make_qr(data: str, px: int = 300) -> Image.Image:
 
 
 def _section(parent: tk.Misc, title: str) -> tk.Frame:
-    tk.Label(parent, text=title, bg=COLORS["bg"], fg=COLORS["brass_hi"], font=FONT_TECH, anchor="w").pack(fill="x", pady=(12, 4))
-    frame = tk.Frame(parent, bg=COLORS["panel"], padx=14, pady=12, highlightthickness=1, highlightbackground=COLORS["line"])
+    tk.Label(parent, text=title, bg=COLORS["bg"], fg=COLORS["brass_hi"], font=FONT_TECH, anchor="w").pack(fill="x", pady=(8, 2))
+    frame = tk.Frame(parent, bg=COLORS["panel"], padx=14, pady=10, highlightthickness=1, highlightbackground=COLORS["line"])
     frame.pack(fill="x")
     return frame
 
@@ -456,6 +456,199 @@ class PairWindow:
             pass
 
 
+# ====================================================================== 词典与热词窗口
+
+class DictionaryWindow:
+    """管理 rules.yaml 的 dictionary（识别结果纠错 / 热词），保存后立即生效。"""
+
+    def __init__(self, root: tk.Tk, runtime: Runtime):
+        self.root = root
+        self.runtime = runtime
+        self.win = tk.Toplevel(root)
+        self.win.title("瞬语 — 词典与热词")
+        self.win.configure(bg=COLORS["bg"])
+        self.win.resizable(False, False)
+        _setup_style(root)
+
+        self._items: list[dict[str, str]] = []
+        self._status_after = None
+        self._build()
+        self._load()
+
+        _center(self.win, 640, 600)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.lift()
+        self.win.focus_force()
+
+    def _build(self) -> None:
+        outer = tk.Frame(self.win, bg=COLORS["bg"], padx=22, pady=16)
+        outer.pack(fill="both", expand=True)
+        _label(outer, "词典与热词", COLORS["ivory"], FONT_TITLE, COLORS["bg"]).pack(anchor="w")
+        _label(
+            outer,
+            "识别结果里出现左侧词时替换为右侧写法。保存后写入 rules.yaml 的 dictionary 并立即生效（手机端下次说话即可用）。",
+            COLORS["muted"], FONT_CN_SM, COLORS["bg"], wraplength=590, justify="left",
+        ).pack(anchor="w", pady=(3, 8))
+
+        list_card = tk.Frame(outer, bg=COLORS["panel"], padx=8, pady=8, highlightthickness=1, highlightbackground=COLORS["line"])
+        list_card.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(list_card, columns=("from", "to"), show="headings", height=10, selectmode="browse")
+        self.tree.heading("from", text="识别结果（原词）")
+        self.tree.heading("to", text="替换为（正确写法）")
+        self.tree.column("from", width=240, anchor="w")
+        self.tree.column("to", width=320, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
+
+        editor = tk.Frame(outer, bg=COLORS["bg"])
+        editor.pack(fill="x", pady=(10, 0))
+        editor.grid_columnconfigure(0, weight=1, uniform="dictcol")
+        editor.grid_columnconfigure(1, weight=1, uniform="dictcol")
+        self.from_var = tk.StringVar()
+        self.to_var = tk.StringVar()
+        _label(editor, "原词（识别结果）", COLORS["muted"], FONT_CN_SM, COLORS["bg"]).grid(row=0, column=0, sticky="w")
+        _label(editor, "替换为", COLORS["muted"], FONT_CN_SM, COLORS["bg"]).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        tk.Entry(
+            editor, textvariable=self.from_var, bg=COLORS["panel2"], fg=COLORS["ivory"], insertbackground=COLORS["ivory"],
+            relief="flat", font=FONT_CN, width=18,
+        ).grid(row=1, column=0, sticky="ew", ipady=5, pady=(3, 0))
+        tk.Entry(
+            editor, textvariable=self.to_var, bg=COLORS["panel2"], fg=COLORS["ivory"], insertbackground=COLORS["ivory"],
+            relief="flat", font=FONT_CN, width=18,
+        ).grid(row=1, column=1, sticky="ew", ipady=5, padx=(8, 0), pady=(3, 0))
+        _btn(editor, "添加 / 更新", self._add_or_update, kind="primary").grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(3, 0))
+
+        actions = tk.Frame(outer, bg=COLORS["bg"])
+        actions.pack(fill="x", pady=(10, 0))
+        _btn(actions, "保存并生效", self._save, kind="primary").pack(side="left")
+        _btn(actions, "删除选中", self._delete_selected, kind="danger").pack(side="left", padx=(8, 0))
+        _btn(actions, "重新读取文件", self._load).pack(side="left", padx=(8, 0))
+        _btn(actions, "打开 rules.yaml", self._open_file).pack(side="left", padx=(8, 0))
+        _btn(actions, "关闭", self.close).pack(side="right")
+
+        self.status_label = _label(outer, "", COLORS["muted"], FONT_CN_SM, COLORS["bg"], anchor="w", wraplength=590, justify="left")
+        self.status_label.pack(fill="x", pady=(10, 0))
+
+    def _status(self, text: str, color: str | None = None) -> None:
+        try:
+            self.status_label.config(text=text, fg=color or COLORS["muted"])
+            if self._status_after:
+                self.win.after_cancel(self._status_after)
+            self._status_after = self.win.after(4000, lambda: self._clear_status())
+        except tk.TclError:
+            pass
+
+    def _clear_status(self) -> None:
+        try:
+            self.status_label.config(text="")
+        except tk.TclError:
+            pass
+        self._status_after = None
+
+    def _load(self) -> None:
+        try:
+            self._items = read_dictionary(self.runtime.rules_file)
+        except Exception as exc:  # noqa: BLE001
+            self._items = []
+            self._status(f"读取 rules.yaml 失败：{exc}", COLORS["red"])
+        self._refresh_tree()
+        self._status(f"已从 rules.yaml 读取 {len(self._items)} 条词条")
+
+    def _refresh_tree(self) -> None:
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        if not self._items:
+            self.tree.insert("", "end", iid="__empty__", values=("（暂无词条，可在下方添加）", "—"))
+            return
+        for i, it in enumerate(self._items):
+            self.tree.insert("", "end", iid=f"d{i}", values=(it.get("from", ""), it.get("to", "")))
+
+    def _selected_index(self) -> int | None:
+        sel = self.tree.selection()
+        if not sel or not sel[0].startswith("d") or sel[0] == "__empty__":
+            return None
+        if not sel[0][1:].isdigit():
+            return None
+        idx = int(sel[0][1:])
+        return idx if 0 <= idx < len(self._items) else None
+
+    def _on_select(self) -> None:
+        idx = self._selected_index()
+        if idx is None:
+            return
+        it = self._items[idx]
+        self.from_var.set(it.get("from", ""))
+        self.to_var.set(it.get("to", ""))
+
+    def _add_or_update(self) -> None:
+        src = self.from_var.get().strip()
+        dst = self.to_var.get().strip()
+        if not src:
+            self._status("请填写“原词”（识别结果里出现的写法）", COLORS["amber"])
+            return
+        if not dst:
+            self._status("请填写“替换为”的写法", COLORS["amber"])
+            return
+        for it in self._items:
+            if it["from"] == src:
+                it["to"] = dst
+                break
+        else:
+            self._items.append({"from": src, "to": dst})
+        self._refresh_tree()
+        for i, it in enumerate(self._items):
+            if it["from"] == src:
+                try:
+                    self.tree.selection_set(f"d{i}")
+                    self.tree.see(f"d{i}")
+                except tk.TclError:
+                    pass
+                break
+        self._status(f"已加入列表（{len(self._items)} 条），点“保存并生效”写入 rules.yaml", COLORS["green"])
+
+    def _delete_selected(self) -> None:
+        idx = self._selected_index()
+        if idx is None:
+            self._status("请先在列表里选择一条词条", COLORS["amber"])
+            return
+        it = self._items.pop(idx)
+        self._refresh_tree()
+        self.from_var.set("")
+        self.to_var.set("")
+        self._status(f"已从列表移除「{it.get('from', '')}」，点“保存并生效”写入文件", COLORS["amber"])
+
+    def _save(self) -> None:
+        try:
+            clean = update_dictionary(self.runtime.rules_file, self._items)
+            self._items = clean
+            self.runtime.reload_rules()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("保存词典失败")
+            self._status(f"保存失败：{exc}", COLORS["red"])
+            return
+        self._refresh_tree()
+        self._status(f"已保存并生效（{len(clean)} 条）；手机端下次说话即可用", COLORS["green"])
+
+    def _open_file(self) -> None:
+        try:
+            ensure_rules_file(self.runtime.rules_file)
+            os.startfile(str(self.runtime.rules_file))  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("打开失败", f"无法打开规则文件：{exc}", parent=self.win)
+
+    def close(self) -> None:
+        try:
+            if self._status_after:
+                self.win.after_cancel(self._status_after)
+        except tk.TclError:
+            pass
+        self._status_after = None
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
 # ====================================================================== 设置窗口
 
 PASTE_OPTIONS = [
@@ -471,10 +664,19 @@ HOST_ALL = "0.0.0.0"
 
 
 class SettingsWindow:
-    def __init__(self, root: tk.Tk, runtime: Runtime, on_restart_service: Callable[[], None] | None = None):
+    def __init__(
+        self,
+        root: tk.Tk,
+        runtime: Runtime,
+        on_restart_service: Callable[[], None] | None = None,
+        on_open_dictionary: Callable[[], None] | None = None,
+        on_export_diagnostics: Callable[[], None] | None = None,
+    ):
         self.root = root
         self.runtime = runtime
         self.on_restart_service = on_restart_service
+        self.on_open_dictionary = on_open_dictionary
+        self.on_export_diagnostics = on_export_diagnostics
         self.win = tk.Toplevel(root)
         self.win.title("瞬语 — 设置")
         self.win.configure(bg=COLORS["bg"])
@@ -494,13 +696,17 @@ class SettingsWindow:
         self.host_var = tk.StringVar()
         self.paste_var = tk.StringVar(value=dict(PASTE_OPTIONS).get(cfg.paste_method, PASTE_OPTIONS[0][1]))
         self.restore_var = tk.BooleanVar(value=bool(cfg.restore_clipboard))
+        self.smart_var = tk.BooleanVar(value=bool(getattr(cfg, "clipboard_smart_restore", True)))
         self.delay_var = tk.StringVar(value=str(cfg.restore_delay_ms))
         self.mode_var = tk.StringVar(value=dict(MODE_OPTIONS).get(cfg.default_mode, MODE_OPTIONS[0][1]))
         self.keep_var = tk.BooleanVar(value=bool(cfg.keep_history))
+        self.threads_var = tk.StringVar(value=str(getattr(cfg, "num_threads", 4)))
+        self.warmup_var = tk.BooleanVar(value=bool(getattr(cfg, "warmup", True)))
+        self.hotkey_var = tk.BooleanVar(value=bool(getattr(cfg, "hotkey_enabled", True)))
         self.autostart_var = tk.BooleanVar(value=autostart.is_enabled())
 
         self._build()
-        _center(self.win, 580, 800)
+        _center(self.win, 600, 900)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self._check_firewall()
         self._tick()
@@ -509,9 +715,21 @@ class SettingsWindow:
 
     # ---------- 布局
     def _build(self) -> None:
-        outer = tk.Frame(self.win, bg=COLORS["bg"], padx=22, pady=16)
+        outer = tk.Frame(self.win, bg=COLORS["bg"], padx=22, pady=10)
         outer.pack(fill="both", expand=True)
-        _label(outer, "设置", COLORS["ivory"], FONT_TITLE, COLORS["bg"]).pack(anchor="w", pady=(0, 4))
+
+        # 底部按钮区先占位（side=bottom），避免内容较多时被挤出窗口
+        bottom = tk.Frame(outer, bg=COLORS["bg"])
+        bottom.pack(fill="x", side="bottom", pady=(6, 0))
+        self.flash_label = _label(bottom, "", COLORS["green"], FONT_CN_SM, COLORS["bg"], anchor="w", justify="left")
+        self.flash_label.pack(fill="x", pady=(0, 2))
+        btn_row = tk.Frame(bottom, bg=COLORS["bg"])
+        btn_row.pack(fill="x")
+        _btn(btn_row, "保存", self._save, kind="primary").pack(side="left")
+        _btn(btn_row, "导出诊断日志…", self._export_diagnostics).pack(side="left", padx=(8, 0))
+        _btn(btn_row, "关闭", self.close).pack(side="right")
+
+        _label(outer, "设置", COLORS["ivory"], FONT_TITLE, COLORS["bg"]).pack(anchor="w", pady=(0, 2))
 
         # --- 服务
         sec = _section(outer, "服 务")
@@ -546,6 +764,8 @@ class SettingsWindow:
         _label(r, "恢复延迟", COLORS["muted"], FONT_CN_SM, COLORS["panel"]).pack(side="left", padx=(20, 6))
         tk.Entry(r, textvariable=self.delay_var, bg=COLORS["panel2"], fg=COLORS["ivory"], insertbackground=COLORS["ivory"], relief="flat", font=FONT_TECH, width=6).pack(side="left", ipady=3)
         _label(r, "毫秒", COLORS["muted"], FONT_CN_SM, COLORS["panel"]).pack(side="left", padx=(4, 0))
+        r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(6, 0))
+        tk.Checkbutton(r, text="智能恢复：仅当剪贴板仍是本次文本时才恢复（避免覆盖期间新复制的内容）", variable=self.smart_var, bg=COLORS["panel"], fg=COLORS["ivory"], selectcolor=COLORS["panel2"], activebackground=COLORS["panel"], activeforeground=COLORS["ivory"], font=FONT_CN_SM, highlightthickness=0, bd=0).pack(side="left")
 
         # --- 整理与历史
         sec = _section(outer, "整理与历史")
@@ -554,28 +774,29 @@ class SettingsWindow:
         ttk.Combobox(r, textvariable=self.mode_var, values=[label for _, label in MODE_OPTIONS], state="readonly", style="Shunyu.TCombobox", width=34, font=FONT_CN).pack(side="left")
         r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(8, 0))
         tk.Checkbutton(r, text="保留最近 20 条历史（关闭后清空并不再记录）", variable=self.keep_var, bg=COLORS["panel"], fg=COLORS["ivory"], selectcolor=COLORS["panel2"], activebackground=COLORS["panel"], activeforeground=COLORS["ivory"], font=FONT_CN, highlightthickness=0, bd=0).pack(side="left")
+        r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(8, 0))
+        _label(r, "识别线程数", COLORS["muted"], FONT_CN_SM, COLORS["panel"]).pack(side="left")
+        tk.Entry(r, textvariable=self.threads_var, bg=COLORS["panel2"], fg=COLORS["ivory"], insertbackground=COLORS["ivory"], relief="flat", font=FONT_TECH, width=5).pack(side="left", ipady=3, padx=(6, 4))
+        _label(r, "（1–16）", COLORS["muted"], FONT_CN_SM, COLORS["panel"]).pack(side="left")
+        tk.Checkbutton(r, text="启动时预热模型（首次说话更快）", variable=self.warmup_var, bg=COLORS["panel"], fg=COLORS["ivory"], selectcolor=COLORS["panel2"], activebackground=COLORS["panel"], activeforeground=COLORS["ivory"], font=FONT_CN_SM, highlightthickness=0, bd=0).pack(side="left", padx=(18, 0))
         _label(sec, "规则文件（YAML，可编辑）", COLORS["muted"], FONT_CN_SM, COLORS["panel"], anchor="w").pack(fill="x", pady=(8, 2))
         _label(sec, str(self.runtime.rules_file), COLORS["ivory"], FONT_CN_SM, COLORS["panel"], anchor="w", wraplength=510, justify="left").pack(fill="x")
         r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(6, 0))
         _btn(r, "打开规则文件", self._open_rules).pack(side="left")
         _btn(r, "重新加载规则", self._reload_rules).pack(side="left", padx=(8, 0))
+        _btn(r, "词典与热词…", self._open_dictionary).pack(side="left", padx=(8, 0))
 
         # --- 启动与网络
         sec = _section(outer, "启动与网络")
         r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x")
         tk.Checkbutton(r, text="开机自动启动（最小化到托盘）", variable=self.autostart_var, bg=COLORS["panel"], fg=COLORS["ivory"], selectcolor=COLORS["panel2"], activebackground=COLORS["panel"], activeforeground=COLORS["ivory"], font=FONT_CN, highlightthickness=0, bd=0).pack(side="left")
         r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(8, 0))
+        tk.Checkbutton(r, text="全局快捷键 Ctrl+Alt+Space 暂停 / 恢复接收", variable=self.hotkey_var, bg=COLORS["panel"], fg=COLORS["ivory"], selectcolor=COLORS["panel2"], activebackground=COLORS["panel"], activeforeground=COLORS["ivory"], font=FONT_CN, highlightthickness=0, bd=0).pack(side="left")
+        r = tk.Frame(sec, bg=COLORS["panel"]); r.pack(fill="x", pady=(8, 0))
         self.fw_label = _label(r, "", COLORS["muted"], FONT_CN_SM, COLORS["panel"], wraplength=390, justify="left", anchor="w")
         self.fw_label.pack(side="left")
         self.fw_btn = _btn(r, "添加防火墙规则…", self._add_firewall)
         self.fw_btn.pack(side="right")
-
-        bottom = tk.Frame(outer, bg=COLORS["bg"])
-        bottom.pack(fill="x", side="bottom", pady=(14, 0))
-        _btn(bottom, "保存", self._save, kind="primary").pack(side="left")
-        self.flash_label = _label(bottom, "", COLORS["green"], FONT_CN_SM, COLORS["bg"], anchor="w", justify="left")
-        self.flash_label.pack(side="left", padx=(12, 0))
-        _btn(bottom, "关闭", self.close).pack(side="right")
 
     # ---------- 操作
     def _flash(self, text: str, color: str | None = None) -> None:
@@ -608,6 +829,29 @@ class SettingsWindow:
         except Exception as exc:  # noqa: BLE001
             self._flash(f"重新加载失败：{exc}", COLORS["red"])
 
+    def _open_dictionary(self) -> None:
+        try:
+            if self.on_open_dictionary:
+                self.on_open_dictionary()
+            else:
+                DictionaryWindow(self.root, self.runtime)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("打开词典窗口失败")
+            self._flash(f"打开词典窗口失败：{exc}", COLORS["red"])
+
+    def _export_diagnostics(self) -> None:
+        try:
+            if self.on_export_diagnostics:
+                self.on_export_diagnostics()
+                return
+            from .diagnostics import export_diagnostics
+
+            path = export_diagnostics(self.runtime, self.runtime.config)
+            self._flash(f"诊断日志已导出：{path}")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("导出诊断日志失败")
+            self._flash(f"导出失败：{exc}", COLORS["red"])
+
     def _save(self) -> None:
         cfg = self.runtime.config
         try:
@@ -624,30 +868,51 @@ class SettingsWindow:
         except ValueError:
             messagebox.showerror("延迟无效", "恢复延迟需为 0–5000 的整数（毫秒）。", parent=self.win)
             return
+        try:
+            threads = int(self.threads_var.get().strip())
+            if not (1 <= threads <= 16):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("线程数无效", "识别线程数需为 1–16 的整数。", parent=self.win)
+            return
 
         host = self._host_by_display.get(self.host_var.get(), HOST_ALL)
         old_host, old_port = cfg.host, cfg.port
+        old_threads, old_warmup = cfg.num_threads, cfg.warmup
+        old_hotkey = cfg.hotkey_enabled
         cfg.port = port
         cfg.host = host
         cfg.paste_method = self._paste_by_display.get(self.paste_var.get(), "auto")
         cfg.restore_clipboard = bool(self.restore_var.get())
+        cfg.clipboard_smart_restore = bool(self.smart_var.get())
         cfg.restore_delay_ms = delay
         cfg.default_mode = self._mode_by_display.get(self.mode_var.get(), "light")
         cfg.keep_history = bool(self.keep_var.get())
+        cfg.num_threads = threads
+        cfg.warmup = bool(self.warmup_var.get())
+        cfg.hotkey_enabled = bool(self.hotkey_var.get())
         self.runtime.history.set_keep(cfg.keep_history)
         autostart.set_enabled(bool(self.autostart_var.get()))
         self.runtime.save_config()
         self.runtime._notify()
 
+        notes: list[str] = []
+        need_client_restart = False
         if host != old_host or port != old_port:
             self._check_firewall()
             if self.on_restart_service and messagebox.askyesno(
                 "需要重启服务", "监听地址或端口已修改，立即重启本地服务使其生效吗？", parent=self.win,
             ):
                 self.on_restart_service()
-                self._flash("已保存并重启服务")
+                notes.append("已重启服务")
             else:
-                self._flash("已保存（重启客户端后生效）", COLORS["amber"])
+                notes.append("监听修改需重启客户端后生效")
+                need_client_restart = True
+        if threads != old_threads or cfg.warmup != old_warmup:
+            notes.append("线程/预热修改需重启客户端后生效")
+            need_client_restart = True
+        if notes:
+            self._flash("设置已保存；" + "；".join(notes), COLORS["amber"] if need_client_restart else COLORS["green"])
         else:
             self._flash("设置已保存")
 

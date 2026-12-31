@@ -24,7 +24,7 @@ LEGACY_CONFIG_PATH = PC_DIR / "config.json"
 MODEL_DIR = PC_DIR / "models" / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 APP_NAME = "shunyu"
-VERSION = "0.2.0-m1"
+VERSION = "0.3.0-m2"
 
 PASTE_METHODS = ("auto", "clipboard", "direct")
 MODES = ("light", "raw")
@@ -82,9 +82,12 @@ class Config:
     num_threads: int = 4
     paste_method: str = "auto"  # auto（剪贴板优先，失败回退）| clipboard | direct
     restore_clipboard: bool = True
+    clipboard_smart_restore: bool = True  # 只有剪贴板仍是本次写入的文本时才恢复原内容
     restore_delay_ms: int = 250
     default_mode: str = "light"  # light | raw
     keep_history: bool = True
+    warmup: bool = True  # 模型加载后用静音样本预热一次
+    hotkey_enabled: bool = True  # 全局快捷键 Ctrl+Alt+Space 暂停/恢复
     max_audio_seconds: int = 60
     max_audio_bytes: int = 2 * 1024 * 1024
     rules: dict = field(default_factory=dict)  # 兼容 M0 的内联规则覆盖（额外合并到 rules.yaml 之上）
@@ -138,7 +141,10 @@ def _sanitize(cfg: Config) -> None:
     except Exception:
         cfg.max_audio_bytes = defaults.max_audio_bytes
     cfg.restore_clipboard = bool(cfg.restore_clipboard)
+    cfg.clipboard_smart_restore = bool(cfg.clipboard_smart_restore)
     cfg.keep_history = bool(cfg.keep_history)
+    cfg.warmup = bool(cfg.warmup)
+    cfg.hotkey_enabled = bool(cfg.hotkey_enabled)
     if not isinstance(cfg.rules, dict):
         cfg.rules = {}
 

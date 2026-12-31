@@ -17,15 +17,16 @@
   - 素材：`design/assets/`（背景、App 图标、PTT 键、12 个图标）
 - [M0 技术验证记录](docs/M0-验证记录.md) — PC 端链路实测结果与遗留项
 - [M1 MVP 体验版交付与验证记录](docs/M1-验证记录.md) — 托盘客户端、iOS 正式 App、真机实测数据与待补项
+- [M2 体验打磨交付与验证记录](docs/M2-验证记录.md) — 界面交互修复、词典/模板/口令、粘贴诊断、热键、诊断导出、预热、iOS M2 构建与待验收项
 - [无 Mac 构建 iOS IPA](ios/无Mac构建IPA.md) — GitHub Actions（macOS runner）出未签名 IPA + Sideloadly 装真机
 
 ## 代码
 
-- `pc/` — Windows 客户端（M1 体验版：托盘客户端 + HTTP 服务 + 本地识别/整理/粘贴）
-  - 启动：`pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
-  - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议与自测
-- `ios/Shunyu/` — iOS 正式 App「瞬语」（M1 体验版，SwiftUI，见 `ios/Shunyu/README.md`）
-  - `.github/workflows/ios-m1-build.yml` — 无 Mac 构建：GitHub Actions macOS runner 编译未签名 IPA（artifact `Shunyu-unsigned-ipa`）
+- `pc/` — Windows 客户端（M2 体验版 `0.3.0-m2`：托盘客户端 + HTTP 服务 + 本地识别/整理/粘贴 + 词典/模板/热键/诊断）
+  - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
+  - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
+- `ios/Shunyu/` — iOS 正式 App「瞬语」（M2 体验版 0.3.0 build 2，SwiftUI，见 `ios/Shunyu/README.md`）
+  - `.github/workflows/ios-m1-build.yml` — 无 Mac 构建：GitHub Actions macOS runner 编译未签名 IPA（artifact `Shunyu-unsigned-ipa`，监听 `ios/Shunyu/**`）
 - `ios/ShunyuM0/` — iOS 最小验证工程（M0 留存，`ios/README.md`；`.github/workflows/ios-m0-build.yml`）
 - `.gitignore` — 排除 `.venv`、模型、`pc/config.json`（含 token）、XcodeGen 生成物
 - GitHub 私有仓库（origin）：<https://github.com/liuchen9398/shunyu>
@@ -35,4 +36,6 @@
 - 产品名已确认：**瞬语**（2026-12-31）
 - 阶段 0（M0）技术验证：**完成** — PC 端链路与 iOS 真机（连上 PC → 按住录音 → 上传识别 → 预览 → 点击发送 → 电脑输入框出现文字）均实测通过，详见 [docs/M0-验证记录.md](docs/M0-验证记录.md)
 - 阶段 1（M1）MVP 体验版：**完成并真机跑通** — PC 托盘客户端（配对二维码/设置/历史/日志/防火墙/开机自启/rules.yaml）+ iOS 正式对讲机 App（扫码/手动配对、预览/直发、上滑取消、触觉、设置、历史），真机实测预览/直发/长录音均通过，详见 [docs/M1-验证记录.md](docs/M1-验证记录.md)
-- 下一步：**M2 体验打磨**（热词/词典管理、场景模板、剪贴板策略、粘贴失败诊断、安装包/一键脚本、日志导出等）与 M1 遗留项补测（扫码/上滑取消/错误场景/粘贴兼容性矩阵/7 天重签）
+- 阶段 2（M2）体验打磨：**完成（PC 端已生效，iOS 待重签安装验证）** — 界面交互修复（去掉重复设置入口、页面切换动画、二级页不再重叠透底）；词典与热词管理、场景模板、删除上一句口令、智能剪贴板恢复、粘贴失败诊断、断线重连增强、全局快捷键 Ctrl+Alt+Space、历史未读提示、诊断日志导出、模型预热、旧 rules.yaml 自动升级、一键环境脚本；PC 48 项测试通过，iOS 构建 run 52959144447（0.3.0 build 2，未签名 IPA 2,469,776 字节），详见 [docs/M2-验证记录.md](docs/M2-验证记录.md)
+- 等待：用 Sideloadly 重签安装 M2 IPA 并在真机完成 M2 待验项（场景模板、词典生效、重新扫码覆盖/动画、暂停/配对失效状态、热键未读、诊断导出等）
+- 下一步（可选）：M2 真机验收与日常自用反馈；M3 按需评估（实时字幕、小模型润色、多电脑、Widget/Action Button、TLS 等）

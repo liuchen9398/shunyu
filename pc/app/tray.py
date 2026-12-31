@@ -9,16 +9,20 @@ import logging
 import logging.handlers
 import os
 import queue
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import autostart, firewall
 from .config import VERSION, config_path, load_config, log_dir, log_path
+from .diagnostics import export_diagnostics
+from .hotkey import HOTKEY_LABEL, GlobalHotkey
 from .injector import set_clipboard_text
 from .runtime import Runtime
 from .server import create_app
-from .windows import HistoryWindow, PairWindow, SettingsWindow
+from .windows import DictionaryWindow, HistoryWindow, PairWindow, SettingsWindow
 
 logger = logging.getLogger("shunyu")
 PC_DIR = Path(__file__).resolve().parent.parent
@@ -137,6 +141,8 @@ class TrayApp:
         self._server_error = False
         self._icon = None
         self._exiting = False
+        self._hotkey: GlobalHotkey | None = None
+        self._history_seen_ts = time.time()
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -145,6 +151,8 @@ class TrayApp:
 
         self._start_server()
         self._build_icon()
+        self._hotkey = GlobalHotkey(self._on_hotkey_fired)
+        self._sync_hotkey()
         self.root.after(80, self._poll)
         self.root.after(1200, self._check_server_started)
         self.root.after(1800, self._startup_firewall_check)
@@ -224,11 +232,13 @@ class TrayApp:
         menu = Menu(
             MenuItem(lambda item: self._title_text(), None, enabled=False),
             Menu.SEPARATOR,
-            MenuItem("暂停接收", self._action_toggle_pause, checked=lambda item: self.runtime.paused),
+            MenuItem(f"暂停接收（{HOTKEY_LABEL}）", self._action_toggle_pause, checked=lambda item: self.runtime.paused),
             MenuItem("配对新设备…", self._action_open_pair),
-            MenuItem("最近历史", Menu(self._history_items)),
+            MenuItem(lambda item: self._history_menu_label(), Menu(self._history_items)),
+            MenuItem("词典与热词…", self._action_open_dictionary),
             MenuItem("设置…", self._action_open_settings),
-            MenuItem("打开日志", self._action_open_logs),
+            MenuItem("导出诊断日志…", self._action_export_diagnostics),
+            MenuItem("打开日志目录", self._action_open_logs),
             Menu.SEPARATOR,
             MenuItem("开机自启", self._action_toggle_autostart, checked=lambda item: autostart.is_enabled()),
             MenuItem("退出", self._action_quit),
@@ -258,6 +268,36 @@ class TrayApp:
             self._icon.update_menu()
         except Exception:  # noqa: BLE001
             logger.exception("刷新托盘图标失败")
+        self._sync_hotkey()
+
+    def _sync_hotkey(self) -> None:
+        """让全局快捷键的注册状态跟随设置开关。"""
+        hotkey = self._hotkey
+        if hotkey is None:
+            return
+        want = bool(getattr(self.config, "hotkey_enabled", True)) and not self._exiting
+        try:
+            if want and not hotkey.running:
+                hotkey.start()
+            elif not want and hotkey.running:
+                hotkey.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("同步全局快捷键失败")
+
+    def _on_hotkey_fired(self) -> None:
+        # 热键线程回调：投递到 Tk 主线程执行
+        self._post(lambda: self._toggle_pause(notify=True))
+
+    # ------------------------------------------------------------ 历史未读
+    def _unseen_count(self) -> int:
+        try:
+            return sum(1 for it in self.runtime.history.list() if float(it.get("ts") or 0) > self._history_seen_ts)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _history_menu_label(self) -> str:
+        unseen = self._unseen_count()
+        return f"最近历史（{unseen} 条新）" if unseen > 0 else "最近历史"
 
     def _notify(self, message: str, title: str = "瞬语") -> None:
         try:
@@ -293,23 +333,61 @@ class TrayApp:
     def _action_toggle_pause(self, icon=None, item=None) -> None:
         self._post(self._toggle_pause)
 
-    def _toggle_pause(self) -> None:
+    def _toggle_pause(self, notify: bool = False) -> None:
         self.runtime.toggle_paused()
         self._refresh_icon()
+        if notify:
+            if self.runtime.paused:
+                self._notify(f"已暂停接收（{HOTKEY_LABEL} 恢复）", "瞬语")
+            else:
+                self._notify("已恢复接收", "瞬语")
 
     def _action_open_pair(self, icon=None, item=None) -> None:
         self._post(lambda: self._open_window("pair", lambda: PairWindow(self.root, self.runtime)))
+
+    def _action_open_dictionary(self, icon=None, item=None) -> None:
+        self._post(self._open_dictionary)
+
+    def _open_dictionary(self) -> None:
+        self._open_window("dictionary", lambda: DictionaryWindow(self.root, self.runtime))
 
     def _action_open_settings(self, icon=None, item=None) -> None:
         self._post(
             lambda: self._open_window(
                 "settings",
-                lambda: SettingsWindow(self.root, self.runtime, on_restart_service=self.restart_service),
+                lambda: SettingsWindow(
+                    self.root,
+                    self.runtime,
+                    on_restart_service=self.restart_service,
+                    on_open_dictionary=self._open_dictionary,
+                    on_export_diagnostics=self._export_diagnostics_action,
+                ),
             )
         )
 
     def _action_open_history(self, icon=None, item=None) -> None:
-        self._post(lambda: self._open_window("history", lambda: HistoryWindow(self.root, self.runtime)))
+        self._post(self._open_history)
+
+    def _open_history(self) -> None:
+        self._history_seen_ts = time.time()
+        self._open_window("history", lambda: HistoryWindow(self.root, self.runtime))
+        self._refresh_icon()
+
+    def _action_export_diagnostics(self, icon=None, item=None) -> None:
+        self._post(self._export_diagnostics_action)
+
+    def _export_diagnostics_action(self) -> None:
+        try:
+            path = export_diagnostics(self.runtime, self.config)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("导出诊断日志失败")
+            self._notify(f"导出诊断日志失败：{exc}", "瞬语")
+            return
+        self._notify(f"诊断日志已导出：{path.name}", "瞬语")
+        try:
+            subprocess.Popen(f'explorer /select,"{path}"')
+        except Exception:  # noqa: BLE001
+            logger.debug("打开诊断日志目录失败", exc_info=True)
 
     def _action_open_logs(self, icon=None, item=None) -> None:
         self._post(self._open_logs)
@@ -395,6 +473,11 @@ class TrayApp:
             return
         self._exiting = True
         logger.info("[tray] 退出")
+        try:
+            if self._hotkey is not None:
+                self._hotkey.stop()
+        except Exception:  # noqa: BLE001
+            logger.debug("注销全局快捷键失败", exc_info=True)
         for win in list(self._windows.values()):
             try:
                 win.win.destroy()  # type: ignore[attr-defined]

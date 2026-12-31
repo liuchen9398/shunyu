@@ -45,12 +45,19 @@ class Runtime:
         self.state_lock = threading.RLock()
         self.on_change: Callable[[], None] | None = None  # 状态变化回调（托盘刷新图标）
 
+        self.warmup_ms = 0.0
         if asr is not None:
             self.asr = asr
         elif load_model:
             logger.info("加载 SenseVoiceSmall 模型 ...")
             self.asr = SenseVoiceASR(config.model_dir, config.num_threads)
             logger.info("模型加载完成（%.0f ms）", getattr(self.asr, "load_ms", 0.0))
+            if config.warmup:
+                try:
+                    self.warmup_ms = float(self.asr.warmup())
+                    logger.info("模型预热完成（%.0f ms）", self.warmup_ms)
+                except Exception:  # noqa: BLE001
+                    logger.exception("模型预热失败（不影响正常使用）")
         else:
             self.asr = None
 
@@ -86,6 +93,14 @@ class Runtime:
 
     def effective_rules(self) -> dict[str, Any]:
         return dict(self._rules)
+
+    def templates_public(self) -> list[dict[str, str]]:
+        """返回给手机端 /api/health 的模板列表（只含 id 与名称）。"""
+        out: list[dict[str, str]] = []
+        for tpl in self._rules.get("templates") or []:
+            if isinstance(tpl, dict) and tpl.get("id"):
+                out.append({"id": str(tpl["id"]), "name": str(tpl.get("name") or tpl["id"])})
+        return out
 
     # ------------------------------------------------------------ 状态
 
@@ -143,9 +158,16 @@ class Runtime:
             method = "auto"
         if method == "auto":
             method = "clipboard"  # inject_text 的 clipboard 已含 SendInput 失败回退
-        return inject_text(
+        info = inject_text(
             text,
             method=method,
             restore_clipboard=self.config.restore_clipboard,
             restore_delay_ms=self.config.restore_delay_ms,
+            smart_restore=self.config.clipboard_smart_restore,
         )
+        if not info.get("ok"):
+            logger.warning(
+                "[inject] 失败 method=%s error=%s detail=%s fg=%s",
+                info.get("method"), info.get("error"), info.get("detail"), info.get("foreground"),
+            )
+        return info

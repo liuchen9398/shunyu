@@ -45,6 +45,17 @@ def _err(status: int, error: str, message: str, **extra) -> JSONResponse:
     return JSONResponse(status_code=status, content=payload)
 
 
+def _public_inject(info: dict | None) -> dict | None:
+    """返回给手机端的粘贴结果（去掉前台窗口细节，保留可用于提示的诊断字段）。"""
+    if not isinstance(info, dict):
+        return info
+    keys = (
+        "ok", "method", "error", "detail", "message", "fallback_reason",
+        "restored_clipboard", "clipboard_restore_skipped", "clipboard_fallback", "foreground_elevated",
+    )
+    return {k: info[k] for k in keys if k in info}
+
+
 def _parse_device(request: Request) -> tuple[str, str]:
     """可选的 X-Device-Id / X-Device-Name（名称是 percent-encoded UTF-8）。"""
     device_id = (request.headers.get("x-device-id") or "").strip()
@@ -74,7 +85,7 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
 
     @app.get("/")
     async def root():
-        return {"name": "瞬语", "version": VERSION, "mode": "M1 体验版"}
+        return {"name": "瞬语", "version": VERSION, "mode": "M2 体验版"}
 
     @app.get("/api/health")
     async def health(request: Request):
@@ -86,11 +97,13 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
             "version": VERSION,
             "model": "sensevoice-small-int8",
             "model_load_ms": round(runtime.load_ms, 1),
+            "model_warmup_ms": round(getattr(runtime, "warmup_ms", 0.0), 1),
             "paused": runtime.paused,
             "pc_name": config.pc_name,
             "max_seconds": config.max_audio_seconds,
             "default_mode": config.default_mode,
             "dry_run": config.dry_run,
+            "templates": runtime.templates_public(),
         }
 
     @app.post("/api/utterance")
@@ -105,6 +118,7 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
         if mode not in ("light", "raw"):
             mode = config.default_mode if config.default_mode in ("light", "raw") else "light"
         auto_send = (request.query_params.get("auto_send") or "0").lower() in ("1", "true", "yes")
+        template = (request.query_params.get("template") or "").strip() or None
 
         body = await request.body()
         if not body:
@@ -128,7 +142,7 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
             t_after_asr = time.perf_counter()
 
             raw_text = (asr_res.text or "").strip()
-            cleaned = clean_text(raw_text, mode=mode, rules=runtime.effective_rules())
+            cleaned = clean_text(raw_text, mode=mode, rules=runtime.effective_rules(), template=template)
             text = cleaned.text
             clean_ms = (time.perf_counter() - t_after_asr) * 1000.0
             total_ms = (time.perf_counter() - t_start) * 1000.0
@@ -139,7 +153,8 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
                 "total_ms": round(total_ms, 1),
             }
             if not raw_text or not text:
-                return _err(422, "empty_text", "未识别到有效语音", timings=timings)
+                msg = "未识别到有效语音" if not raw_text else "整理后没有可发送的文本，请重说"
+                return _err(422, "empty_text", msg, timings=timings)
 
             uid = "u_" + datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
             sent = False
@@ -155,11 +170,15 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
                     # 自动粘贴失败：文本进入待发送，可重试 commit / 手机复制
                     runtime.add_pending(uid, text)
                     runtime.history.add(uid, text, mode, sent=False)
-                    message = "自动粘贴失败，文本已暂存，可在手机上复制或重试"
+                    detail = inject_info.get("detail") or inject_info.get("message")
+                    message = f"自动粘贴失败：{detail}" if detail else "自动粘贴失败，文本已暂存，可在手机上复制或重试"
+                    if inject_info.get("clipboard_fallback"):
+                        message += "（文本已保留在电脑剪贴板）"
             else:
                 runtime.add_pending(uid, text)
                 runtime.history.add(uid, text, mode, sent=False)
             runtime.gc_pending()
+            runtime._notify()  # 刷新托盘未读计数/菜单
 
             resp = {
                 "ok": True,
@@ -172,14 +191,16 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
                 "timings": timings,
                 "changes": cleaned.changes,
             }
+            if cleaned.template:
+                resp["template"] = cleaned.template
             if inject_info is not None:
-                resp["inject"] = inject_info
+                resp["inject"] = _public_inject(inject_info)
             if message:
                 resp["message"] = message
 
             logger.info(
-                "[utt] id=%s mode=%s auto_send=%s audio=%.2fs asr=%.1fms clean=%.2fms total=%.1fms sent=%s | fg=%r",
-                uid, mode, auto_send, asr_res.duration_ms / 1000.0, asr_res.asr_ms,
+                "[utt] id=%s mode=%s tpl=%s auto_send=%s audio=%.2fs asr=%.1fms clean=%.2fms total=%.1fms sent=%s | fg=%r",
+                uid, mode, cleaned.template or "-", auto_send, asr_res.duration_ms / 1000.0, asr_res.asr_ms,
                 clean_ms, total_ms, sent, get_foreground_title(),
             )
             return resp
@@ -204,13 +225,15 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
             sent = bool(inject_info.get("ok"))
             if sent:
                 runtime.history.mark_sent(body.id, True)
+                runtime._notify()
             else:
                 # 粘贴失败：保留待发送内容，允许手机重试
                 runtime.add_pending(body.id, item["text"])
-            resp = {"ok": True, "id": body.id, "sent": sent, "inject": inject_info}
+            resp = {"ok": True, "id": body.id, "sent": sent, "inject": _public_inject(inject_info)}
             if not sent:
-                resp["message"] = "粘贴失败，请检查焦点窗口或手动 Ctrl+V（内容已暂存，可重试）"
-            logger.info("[commit] id=%s sent=%s", body.id, sent)
+                detail = inject_info.get("detail") or inject_info.get("message") or "请检查焦点窗口或手动 Ctrl+V"
+                resp["message"] = f"粘贴失败：{detail}（内容已暂存，可重试）"
+            logger.info("[commit] id=%s sent=%s method=%s", body.id, sent, inject_info.get("method"))
             return resp
         finally:
             runtime.lock.release()

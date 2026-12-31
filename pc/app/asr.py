@@ -47,6 +47,17 @@ class SenseVoiceASR:
         )
         self.load_ms = (time.perf_counter() - t0) * 1000.0
         self.model_dir = model_dir
+        self.warmup_ms = 0.0
+
+    def warmup(self, seconds: float = 0.5) -> float:
+        """用一段静音跑一次完整解码，提前触发内部初始化（首次真正说话更快）。"""
+        samples = np.zeros(int(self.SAMPLE_RATE * max(0.2, float(seconds))), dtype=np.float32)
+        t0 = time.perf_counter()
+        stream = self._rec.create_stream()
+        stream.accept_waveform(self.SAMPLE_RATE, samples)
+        self._rec.decode_stream(stream)
+        self.warmup_ms = (time.perf_counter() - t0) * 1000.0
+        return self.warmup_ms
 
     @staticmethod
     def parse_wav(wav_bytes: bytes, max_seconds: int = 60) -> tuple[np.ndarray, float]:

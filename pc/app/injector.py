@@ -74,6 +74,26 @@ user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+advapi32 = ctypes.windll.advapi32
+advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.OpenProcessToken.restype = wintypes.BOOL
+advapi32.GetTokenInformation.argtypes = [
+    wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+]
+advapi32.GetTokenInformation.restype = wintypes.BOOL
+shell32 = ctypes.windll.shell32
+shell32.IsUserAnAdmin.restype = wintypes.BOOL
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION = 20
 
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -95,6 +115,75 @@ def get_foreground_title() -> str:
         return buf.value
     except Exception:
         return ""
+
+
+def _process_name(pid: int) -> str:
+    if not pid:
+        return ""
+    try:
+        import psutil
+
+        return psutil.Process(int(pid)).name()
+    except Exception:
+        return ""
+
+
+def get_foreground_info() -> dict:
+    """当前前台窗口（标题/进程名/pid），用于粘贴失败诊断（不记录正文）。"""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return {"title": "", "process": "", "pid": 0}
+        buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(hwnd, buf, 512)
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_val = int(pid.value)
+        return {"title": buf.value[:160], "process": _process_name(pid_val), "pid": pid_val}
+    except Exception:
+        return {"title": "", "process": "", "pid": 0}
+
+
+def is_self_elevated() -> bool:
+    try:
+        return bool(shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def is_process_elevated(pid: int) -> bool | None:
+    """判断目标进程是否以管理员权限运行；无法判断时返回 None。"""
+    if not pid:
+        return None
+    handle = None
+    token = None
+    try:
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(handle, TOKEN_QUERY, ctypes.byref(token)):
+            return None
+        elevation = wintypes.DWORD(0)
+        ret_len = wintypes.DWORD(0)
+        if not advapi32.GetTokenInformation(
+            token, TOKEN_ELEVATION, ctypes.byref(elevation), ctypes.sizeof(elevation), ctypes.byref(ret_len)
+        ):
+            return None
+        return bool(elevation.value)
+    except Exception:
+        return None
+    finally:
+        try:
+            if token:
+                kernel32.CloseHandle(token)
+        except Exception:
+            pass
+        try:
+            if handle:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            pass
 
 
 def get_clipboard_text(retries: int = 8, delay: float = 0.025) -> str | None:
@@ -200,32 +289,91 @@ def inject_text(
     method: str = "clipboard",
     restore_clipboard: bool = True,
     restore_delay_ms: int = 250,
+    smart_restore: bool = False,
 ) -> dict:
-    """把文本注入当前焦点输入框。返回 {ok, method, error?}。"""
+    """把文本注入当前焦点输入框。返回 {ok, method, error?, detail?, ...}。
+
+    - clipboard：剪贴板 + Ctrl+V；失败回退 SendInput Unicode 逐字。
+    - smart_restore：仅当剪贴板仍是本次写入的文本时才恢复原内容，避免覆盖用户期间新复制的内容。
+    - 失败时尽量把文本保留在剪贴板，并返回原因（含目标窗口是否管理员权限）便于诊断。
+    """
     if not text:
-        return {"ok": False, "method": method, "error": "empty_text"}
-    actual_method = method
+        return {"ok": False, "method": method, "error": "empty_text", "detail": "没有可粘贴的文本", "message": "没有可粘贴的文本"}
+    notes: list[str] = []
+    old: str | None = None
+    wrote_clipboard = False
 
     if method == "clipboard":
         old = get_clipboard_text()
-        if not set_clipboard_text(text):
-            actual_method = "direct"
+        wrote_clipboard = set_clipboard_text(text)
+        if not wrote_clipboard:
+            notes.append("无法写入剪贴板（可能被其他程序占用）")
         else:
             time.sleep(0.06)  # 等剪贴板生效
             if not send_ctrl_v():
-                if old is not None:
-                    set_clipboard_text(old)
-                actual_method = "direct"
+                notes.append("发送 Ctrl+V 失败")
             else:
                 # 给目标应用时间读取剪贴板，再恢复
                 time.sleep(max(0.05, restore_delay_ms / 1000.0))
+                restored = False
+                skipped = False
                 if restore_clipboard and old is not None:
-                    set_clipboard_text(old)
-                return {"ok": True, "method": "clipboard", "restored_clipboard": bool(restore_clipboard and old is not None)}
+                    if smart_restore:
+                        current = get_clipboard_text()
+                        if current == text:
+                            restored = bool(set_clipboard_text(old))
+                        else:
+                            skipped = True  # 剪贴板已被其他程序改动，不覆盖
+                    else:
+                        restored = bool(set_clipboard_text(old))
+                elif restore_clipboard and old is None:
+                    skipped = True
+                return {
+                    "ok": True,
+                    "method": "clipboard",
+                    "restored_clipboard": restored,
+                    "clipboard_restore_skipped": skipped,
+                }
 
     # direct fallback（或 method="direct"）
     ok = send_unicode_text(text)
-    return {"ok": bool(ok), "method": "direct", **({"error": "sendinput_failed"} if not ok else {})}
+    if ok:
+        if wrote_clipboard and restore_clipboard and old is not None:
+            set_clipboard_text(old)
+        res: dict = {"ok": True, "method": "direct"}
+        if notes:
+            res["fallback_reason"] = "；".join(notes)
+        return res
+
+    fg = get_foreground_info()
+    elevated_target = is_process_elevated(fg.get("pid", 0)) if fg.get("pid") else None
+    if elevated_target and not is_self_elevated():
+        error = "elevated_target"
+        detail = (
+            f"目标窗口（{fg.get('process') or fg.get('title') or '管理员程序'}）以管理员身份运行，"
+            "普通权限的瞬语无法向它粘贴。请以管理员身份运行瞬语，或改用普通窗口。"
+        )
+    else:
+        error = "sendinput_failed"
+        detail = "粘贴失败：无法发送按键（目标窗口可能未聚焦、被系统拦截，或剪贴板被占用）。"
+
+    kept = set_clipboard_text(text)
+    if kept:
+        detail += "文本已保留在电脑剪贴板，可手动 Ctrl+V。"
+    res = {
+        "ok": False,
+        "method": "direct",
+        "error": error,
+        "detail": detail,
+        "message": detail,
+        "foreground": fg,
+        "clipboard_fallback": kept,
+    }
+    if elevated_target is not None:
+        res["foreground_elevated"] = bool(elevated_target)
+    if notes:
+        res["fallback_reason"] = "；".join(notes)
+    return res
 
 
 if __name__ == "__main__":

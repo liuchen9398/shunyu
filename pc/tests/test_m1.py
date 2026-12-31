@@ -249,7 +249,7 @@ def test_http_auth_health_and_devices(env):
     body = r.json()
     assert body["ok"] is True and body["paused"] is False
     assert body["pc_name"] == "TEST-PC" and body["default_mode"] == "light"
-    assert body["version"].startswith("0.2.")
+    assert body["version"].startswith("0.3.")
     devs = env.runtime.devices.list()
     assert len(devs) == 1 and devs[0]["id"] == "dev-abc" and devs[0]["name"] == "小明的 iPhone"
 
