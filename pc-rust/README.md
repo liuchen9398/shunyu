@@ -85,7 +85,7 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.4.0-native.exe` 均来自云构建 run `52973818130`：29,591,040 字节，SHA-256 `ecfa4c9244e68ec7ede9f4614a3ef906ca7c65b176b0c1948a8c0bcee39ed7a6`，exe 文件属性 FileVersion/ProductVersion = `0.4.0-native`（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.5.0-native.exe` 均来自云构建 run `53013637848`：29,622,272 字节，SHA-256 `f0121818c104c2110b5d83ff8ae595e26912d605fda70e017eee6fba0fea1e08`，exe 文件属性 FileVersion/ProductVersion = `0.5.0-native`（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
 
