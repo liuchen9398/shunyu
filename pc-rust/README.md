@@ -46,7 +46,7 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 ### 云构建（推荐，零本地 `target`）
 
-仓库公开，标准 runner 免费。push 到 `pc-rust/**` 会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
+仓库公开，标准 runner 免费。push 到 `pc-rust` 构建相关路径（`src/**`、`Cargo.toml`、`Cargo.lock`、`build.rs`、`VERSION`）或 workflow 文件会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
 
 1. `cargo test --release`（31 项：规则 18 + WAV 解析 2 + HTTP 集成 8 + 自启/防火墙/单实例 3）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
@@ -84,7 +84,7 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe`（及带版本副本 `dist\Shunyu-0.4.0-native.exe`）来自云构建，SHA-256 与大小见 GitHub Actions artifact（`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.4.0-native.exe` 均来自云构建 run `52973100618`：29,591,040 字节，SHA-256 `f70e0f022297ae5572d4a70fc03cf13cd0b65d275f104d3e77517c8380a0fd38`，exe 文件属性 FileVersion/ProductVersion = `0.4.0-native`（`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
 

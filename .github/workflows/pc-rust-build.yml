@@ -7,7 +7,11 @@ name: PC Rust · Test & Build Windows exe
 on:
   push:
     paths:
-      - "pc-rust/**"
+      - "pc-rust/src/**"
+      - "pc-rust/Cargo.toml"
+      - "pc-rust/Cargo.lock"
+      - "pc-rust/build.rs"
+      - "pc-rust/VERSION"
       - ".github/workflows/pc-rust-build.yml"
   workflow_dispatch:
 
