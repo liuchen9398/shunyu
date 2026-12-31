@@ -29,7 +29,7 @@ struct SettingsView: View {
         .alert("语音口令", isPresented: $showVoiceInfo) {
             Button("知道了", role: .cancel) { }
         } message: {
-            Text("说“换行”插入换行，“新段落”插入空行，“删除上一句”丢弃刚说的最后一句。口令由电脑端 rules.yaml 控制。")
+            Text("说“换行”插入换行，“新段落”插入空行，“删除上一句”丢弃刚说的最后一句。")
         }
         .confirmationDialog("场景模板", isPresented: $showTemplatePicker, titleVisibility: .visible) {
             Button("不套用") { model.setTemplate("") }
@@ -37,8 +37,6 @@ struct SettingsView: View {
                 Button(tpl.name) { model.setTemplate(tpl.id) }
             }
             Button("取消", role: .cancel) { }
-        } message: {
-            Text("模板由电脑端 rules.yaml 的 templates 定义，套用在整理后的文本外层。")
         }
     }
 

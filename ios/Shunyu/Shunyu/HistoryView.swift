@@ -68,10 +68,6 @@ struct HistoryView: View {
                     Text("保留历史记录")
                         .font(.cn(15, .medium))
                         .foregroundStyle(Palette.ivory)
-                    Text("关闭后清空现有记录，不再保存新的识别文本")
-                        .font(.cn(11))
-                        .foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 6)
                 Toggle("", isOn: Binding(
@@ -96,9 +92,6 @@ struct HistoryView: View {
                     .font(.cn(14, .medium))
                     .tracking(1)
                     .foregroundStyle(Palette.muted)
-                Text("识别并发送的文本会出现在这里，最多 20 条")
-                    .font(.cn(11.5))
-                    .foregroundStyle(Palette.dim)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 34)
@@ -134,10 +127,6 @@ struct HistoryView: View {
                     .foregroundStyle(Palette.ivory)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text("点击复制")
-                    .font(.cn(10.5))
-                    .foregroundStyle(Palette.dim)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(14)
             .background(

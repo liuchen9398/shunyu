@@ -430,16 +430,10 @@ struct DisplayCardView: View {
                     .font(.cn(23, .semibold))
                     .tracking(3)
                     .foregroundStyle(Palette.ivory)
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(Palette.amber)
-                        .scaleEffect(0.75)
-                    Text("上传与整理中，请稍候")
-                        .font(.cn(11.5, .medium))
-                        .tracking(0.8)
-                        .foregroundStyle(Palette.muted)
-                }
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(Palette.amber)
+                    .scaleEffect(0.75)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -496,10 +490,12 @@ struct DisplayCardView: View {
                     .foregroundStyle(Palette.ivory)
                     .lineLimit(3)
                     .minimumScaleFactor(0.8)
-                Text(model.isTokenError ? "请重新扫描电脑端二维码" : "可点下方按钮重试，或按住 PTT 重说")
-                    .font(.cn(11.5, .medium))
-                    .tracking(0.5)
-                    .foregroundStyle(Palette.muted)
+                if model.isTokenError {
+                    Text("请重新扫描电脑端二维码")
+                        .font(.cn(11.5, .medium))
+                        .tracking(0.5)
+                        .foregroundStyle(Palette.muted)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.top, 6)

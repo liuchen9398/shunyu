@@ -182,10 +182,8 @@ fn section_label(ui: &mut Ui, pal: &Palette, title: &str) {
     ui.add_space(2.0);
 }
 
-fn heading(ui: &mut Ui, pal: &Palette, title: &str, subtitle: &str) {
+fn heading(ui: &mut Ui, pal: &Palette, title: &str) {
     ui.label(RichText::new(title).color(pal.text).size(25.0).strong());
-    ui.add_space(2.0);
-    ui.add(Label::new(RichText::new(subtitle).color(pal.muted).size(13.0)).wrap());
     ui.add_space(10.0);
 }
 
@@ -704,8 +702,6 @@ impl ShunyuApp {
             self.set_pane(p);
         }
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            ui.add_space(2.0);
-            ui.label(RichText::new("局域网离线识别 · 音频不出本机").color(pal.muted).size(11.0));
             ui.add_space(6.0);
             let (color, text) = self.service_status();
             ui.horizontal(|ui| {
@@ -744,8 +740,7 @@ impl ShunyuApp {
 
     fn ui_overview(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        let cfg = self.rt.config();
-        heading(ui, &pal, "概览", "手机按住说话 → 电脑光标处出字 · 本地识别、局域网传输");
+        heading(ui, &pal, "概览");
         let (status_color, status_text) = self.service_status();
         let (load_ms, warmup_ms) = self.rt.model_metrics();
         let model_ready = self.rt.model_ready();
@@ -793,17 +788,6 @@ impl ShunyuApp {
                     self.open_logs();
                 }
             });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "当前整理：{} · 默认监听 {}:{} · 全局快捷键 Ctrl+Alt+Space 暂停/恢复",
-                    if cfg.default_mode == "raw" { "原样直发" } else { "轻整理" },
-                    cfg.host,
-                    cfg.port
-                ))
-                .color(pal.muted)
-                .size(12.0),
-            );
         });
         ui.add_space(10.0);
         card(ui, &pal, |ui, pal| {
@@ -869,7 +853,7 @@ impl ShunyuApp {
 
     fn ui_pairing(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        heading(ui, &pal, "配对新设备", "手机打开「瞬语」扫描二维码，或按 IP / 端口 / Token 手动填写；两者需在同一 Wi‑Fi。");
+        heading(ui, &pal, "配对新设备");
         if self.ips.is_empty() {
             self.refresh_ips();
         }
@@ -905,15 +889,6 @@ impl ShunyuApp {
                                 self.refresh_ips();
                             }
                         });
-                        ui.add_space(3.0);
-                        ui.add(
-                            Label::new(
-                                RichText::new("手机和电脑同一 Wi‑Fi：选有线/Wi‑Fi 网卡；手机用 USB 共享网络给电脑：选 iPhone 网卡（如 172.20.10.x）。")
-                                    .color(pal.muted)
-                                    .size(12.0),
-                            )
-                            .wrap(),
-                        );
                         ui.add_space(8.0);
                         if let Some((_, tex)) = &self.qr_cache {
                             ui.horizontal(|ui| {
@@ -964,8 +939,6 @@ impl ShunyuApp {
                         if danger_button(ui, pal, "重置 Token…").clicked() {
                             self.confirm = Some(Confirm::ResetToken);
                         }
-                        ui.add_space(2.0);
-                        ui.label(RichText::new("重置后所有已配对手机会立即失效，需要重新扫描新的二维码。").color(pal.muted).size(12.0));
                     });
                 });
                 ui.add_space(10.0);
@@ -974,7 +947,7 @@ impl ShunyuApp {
                         section_label(ui, pal, "已配对设备");
                         let devs = self.rt.device_list();
                         if devs.is_empty() {
-                            ui.label(RichText::new("暂无设备（手机第一次连接后自动出现）").color(pal.muted).size(13.0));
+                            ui.label(RichText::new("暂无设备").color(pal.muted).size(13.0));
                         }
                         let mut remove_id: Option<String> = None;
                         for d in &devs {
@@ -999,19 +972,6 @@ impl ShunyuApp {
                         section_label(ui, pal, "防火墙");
                         self.firewall_widget(ui, pal, cfg.port);
                     });
-                    ui.add_space(10.0);
-                    card(ui, &pal, |ui, pal| {
-                        section_label(ui, pal, "手机端怎么连");
-                        for line in [
-                            "1. 电脑端打开本页，手机与电脑连接同一个 Wi‑Fi。",
-                            "2. 手机打开「瞬语」→ 首次使用允许相机权限 → 扫描左侧二维码。",
-                            "3. 无法扫码时点“手动输入连接信息”，填上面的 IP、端口与 Token。",
-                            "4. 连上后手机状态行显示“已连接 · 电脑名”。",
-                        ] {
-                            ui.add(Label::new(RichText::new(line).color(pal.text).size(13.0)).wrap());
-                            ui.add_space(2.0);
-                        }
-                    });
                 });
             });
             ui.add_space(16.0);
@@ -1022,7 +982,7 @@ impl ShunyuApp {
 
     fn ui_dictionary(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        heading(ui, &pal, "词典与热词", "识别结果里出现左侧词时替换为右侧写法；保存后写入 rules.yaml 的 dictionary 并立即生效。");
+        heading(ui, &pal, "词典与热词");
         if !self.dict_loaded {
             self.load_dictionary();
         }
@@ -1040,7 +1000,7 @@ impl ShunyuApp {
                                 ui.add_space(26.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.0);
-                                    ui.label(RichText::new("（暂无词条，可在下方添加，例如 checkGPT → ChatGPT）").color(pal.muted));
+                                    ui.label(RichText::new("暂无词条").color(pal.muted));
                                 });
                                 ui.add_space(26.0);
                             }
@@ -1111,18 +1071,6 @@ impl ShunyuApp {
                     ui.add(Label::new(RichText::new(msg).color(if *ok { pal.green } else { pal.amber }).size(13.0)).wrap());
                 }
             });
-            ui.add_space(10.0);
-            card(ui, &pal, |ui, pal| {
-                section_label(ui, pal, "说明");
-                ui.add(
-                    Label::new(
-                        RichText::new("词典按原词长度从长到短精确替换；场景模板、语音口令（换行 / 新段落 / 删除上一句）等仍可在 rules.yaml 里直接编辑。")
-                            .color(pal.muted)
-                            .size(12.5),
-                    )
-                    .wrap(),
-                );
-            });
         });
     }
 
@@ -1130,7 +1078,7 @@ impl ShunyuApp {
 
     fn ui_history(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        heading(ui, &pal, "历史记录", "最近 20 条识别文本保存在本机；点击“复制”放入剪贴板（电脑端历史与手机端各自独立）。");
+        heading(ui, &pal, "历史记录");
         ScrollArea::vertical().show(ui, |ui| {
             card(ui, &pal, |ui, pal| {
                 let mut keep = self.rt.config().keep_history;
@@ -1143,7 +1091,6 @@ impl ShunyuApp {
                     }
                     ui.vertical(|ui| {
                         ui.label(RichText::new("保留历史记录").color(pal.text).size(14.0));
-                        ui.label(RichText::new("关闭后清空现有记录，不再保存新的识别文本").color(pal.muted).size(12.0));
                     });
                 });
                 if changed {
@@ -1162,7 +1109,6 @@ impl ShunyuApp {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("暂无历史记录").color(pal.muted).size(14.0));
-                        ui.label(RichText::new("识别并发送的文本会出现在这里").color(pal.muted).size(12.0));
                     });
                     ui.add_space(18.0);
                 });
@@ -1184,7 +1130,7 @@ impl ShunyuApp {
 
     fn ui_settings(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        heading(ui, &pal, "设置", "修改后点“保存设置”；监听地址、端口、线程数与预热修改需重启客户端后生效。");
+        heading(ui, &pal, "设置");
         if !self.settings_loaded {
             self.settings = SettingsForm::load(&self.rt.config());
             self.settings_loaded = true;
@@ -1210,7 +1156,6 @@ impl ShunyuApp {
                     ui.add(TextEdit::singleline(&mut self.settings.port).desired_width(90.0));
                     ui.label(RichText::new("1–65535，默认 17890").color(pal.muted).size(12.0));
                 });
-                ui.label(RichText::new("修改监听地址或端口后，需要重启客户端才会生效。").color(pal.muted).size(12.0));
             });
             ui.add_space(10.0);
             card(ui, &pal, |ui, pal| {
@@ -1243,7 +1188,7 @@ impl ShunyuApp {
                     ui.add(TextEdit::singleline(&mut self.settings.restore_delay).desired_width(64.0));
                     ui.label(RichText::new("毫秒（0–5000）").color(pal.muted).size(12.0));
                 });
-                toggle_row(ui, pal, "智能恢复：仅当剪贴板仍是本次文本时才恢复（避免覆盖期间新复制的内容）", &mut self.settings.smart_restore);
+                toggle_row(ui, pal, "智能恢复", &mut self.settings.smart_restore);
             });
             ui.add_space(10.0);
             card(ui, &pal, |ui, pal| {

@@ -28,7 +28,9 @@ struct PairingView: View {
                     currentCard(current)
                 }
                 scannerCard
-                hintBlock
+                if !scanMessage.isEmpty {
+                    hintBlock
+                }
                 manualSection
             }
             .padding(.horizontal, 24)
@@ -202,24 +204,10 @@ struct PairingView: View {
     }
 
     private var hintBlock: some View {
-        VStack(spacing: 6) {
-            Text("对准电脑端「配对新设备」窗口里的二维码")
-                .font(.cn(13, .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Palette.ivorySoft)
-                .multilineTextAlignment(.center)
-            Text("手机和电脑需要在同一个 Wi‑Fi 下，电脑端「瞬语」正在运行。")
-                .font(.cn(11.5, .medium))
-                .foregroundStyle(Palette.muted)
-                .multilineTextAlignment(.center)
-            if !scanMessage.isEmpty {
-                Text(scanMessage)
-                    .font(.cn(12, .semibold))
-                    .foregroundStyle(Palette.amber)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 2)
-            }
-        }
+        Text(scanMessage)
+            .font(.cn(12, .semibold))
+            .foregroundStyle(Palette.amber)
+            .multilineTextAlignment(.center)
     }
 
     // MARK: - 手动输入
