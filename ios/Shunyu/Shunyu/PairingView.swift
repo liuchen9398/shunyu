@@ -93,11 +93,6 @@ struct PairingView: View {
                     .tracking(4)
                     .foregroundStyle(Palette.ivory)
                     .padding(.top, 6)
-                Text("扫描 Windows 电脑端「配对新设备」里的二维码")
-                    .font(.cn(12.5, .medium))
-                    .tracking(0.8)
-                    .foregroundStyle(Palette.muted)
-                    .multilineTextAlignment(.center)
             }
             .padding(.top, 14)
             .padding(.bottom, 2)
@@ -240,7 +235,7 @@ struct PairingView: View {
                 GlassCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 10) {
                         fieldLabel("电脑 IP")
-                        GlassField(placeholder: "例如 192.168.1.201", text: $manualHost, keyboard: .numbersAndPunctuation)
+                        GlassField(placeholder: "", text: $manualHost, keyboard: .numbersAndPunctuation)
                         HStack(alignment: .bottom, spacing: 10) {
                             VStack(alignment: .leading, spacing: 6) {
                                 fieldLabel("端口")

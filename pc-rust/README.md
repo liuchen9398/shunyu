@@ -57,7 +57,7 @@ cargo build --release
 Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 ```
 
-- 当前产物：`dist\Shunyu.exe`，29,613,056 字节，SHA-256 `9cd6780a8ee6bcc32755011d83e15bb028f53db21e7a78d5367cc7ac07255da4`（`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe`，29,603,840 字节，SHA-256 `dbe1307169d7127dadcc42617b69206ea89c0888c4d03c9d008c0a7cef72c25f`（`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
 

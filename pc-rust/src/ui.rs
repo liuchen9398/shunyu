@@ -469,7 +469,7 @@ impl ShunyuApp {
         let src = self.dict_from.trim().to_string();
         let dst = self.dict_to.trim().to_string();
         if src.is_empty() {
-            self.dict_msg = Some(("请填写“原词”（识别结果里出现的写法）".to_string(), false));
+            self.dict_msg = Some(("请填写“原词”".to_string(), false));
             return;
         }
         if dst.is_empty() {
@@ -482,7 +482,7 @@ impl ShunyuApp {
             self.dict_items.push(DictItem { from: src.clone(), to: dst });
         }
         self.dict_selected = self.dict_items.iter().position(|it| it.from == src);
-        self.dict_msg = Some((format!("已加入列表（{} 条），点“保存并生效”写入 rules.yaml", self.dict_items.len()), true));
+        self.dict_msg = Some((format!("已加入列表（{} 条）", self.dict_items.len()), true));
     }
 
     fn dict_delete(&mut self) {
@@ -495,7 +495,7 @@ impl ShunyuApp {
             self.dict_selected = None;
             self.dict_from.clear();
             self.dict_to.clear();
-            self.dict_msg = Some((format!("已从列表移除「{}」，点“保存并生效”写入文件", removed.from), false));
+            self.dict_msg = Some((format!("已从列表移除「{}」", removed.from), false));
         }
     }
 
@@ -505,7 +505,7 @@ impl ShunyuApp {
                 self.dict_items = clean;
                 self.rt.reload_rules();
                 self.dict_selected = None;
-                self.dict_msg = Some((format!("已保存并生效（{} 条）；手机端下次说话即可用", self.dict_items.len()), true));
+                self.dict_msg = Some((format!("已保存并生效（{} 条）", self.dict_items.len()), true));
             }
             Err(e) => {
                 self.dict_msg = Some((format!("保存失败：{e}"), false));
@@ -762,7 +762,7 @@ impl ShunyuApp {
         ui.columns(3, |cols| {
             stat_card(&mut cols[0], &pal, "服务状态", status_text.as_str(), &server_detail, status_color);
             stat_card(&mut cols[1], &pal, "语音模型", model_title, &model_detail, model_color);
-            stat_card(&mut cols[2], &pal, "客户端", VERSION, "Rust 原生 · 单文件 exe", pal.accent);
+            stat_card(&mut cols[2], &pal, "客户端", VERSION, "", pal.accent);
         });
         ui.add_space(10.0);
         card(ui, &pal, |ui, pal| {
@@ -1038,12 +1038,12 @@ impl ShunyuApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("原词（识别结果）").color(pal.muted).size(12.0));
-                        ui.add(TextEdit::singleline(&mut self.dict_from).desired_width(240.0).hint_text("例如 sidely"));
+                        ui.label(RichText::new("原词").color(pal.muted).size(12.0));
+                        ui.add(TextEdit::singleline(&mut self.dict_from).desired_width(240.0));
                     });
                     ui.vertical(|ui| {
                         ui.label(RichText::new("替换为").color(pal.muted).size(12.0));
-                        ui.add(TextEdit::singleline(&mut self.dict_to).desired_width(240.0).hint_text("例如 Sideloadly"));
+                        ui.add(TextEdit::singleline(&mut self.dict_to).desired_width(240.0));
                     });
                     ui.add_space(4.0);
                     if primary_button(ui, pal, "添加 / 更新").clicked() {
@@ -1261,7 +1261,7 @@ impl ShunyuApp {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "关于与退出");
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("瞬语 {VERSION} · Rust 原生桌面客户端")).color(pal.text).size(13.5));
+                    ui.label(RichText::new(format!("瞬语 {VERSION}")).color(pal.text).size(13.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if danger_button(ui, pal, "退出瞬语").clicked() {
                             self.exiting = true;
@@ -1366,8 +1366,10 @@ fn stat_card(ui: &mut Ui, pal: &Palette, title: &str, value: &str, detail: &str,
             ui.label(RichText::new(title).color(pal.muted).size(12.0));
             ui.add_space(2.0);
             ui.label(RichText::new(value).color(color).size(19.0).strong());
-            ui.add_space(2.0);
-            ui.add(Label::new(RichText::new(detail).color(pal.muted).size(11.5)).wrap());
+            if !detail.is_empty() {
+                ui.add_space(2.0);
+                ui.add(Label::new(RichText::new(detail).color(pal.muted).size(11.5)).wrap());
+            }
         });
 }
 
