@@ -156,9 +156,14 @@ pub fn install_fonts(ctx: &egui::Context) {
     {
         let data = FontData::from_owned(bytes);
         fonts.font_data.insert("icons".to_owned(), Arc::new(data));
+        // fallback 到默认比例字体（提供替换字符，避免缺字警告）
+        let mut family = vec!["icons".to_owned()];
+        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+            family.extend(prop.iter().cloned());
+        }
         fonts
             .families
-            .insert(FontFamily::Name("icons".into()), vec!["icons".to_owned()]);
+            .insert(FontFamily::Name("icons".into()), family);
     }
     ctx.set_fonts(fonts);
 }

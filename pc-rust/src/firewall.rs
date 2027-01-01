@@ -13,11 +13,30 @@ pub fn parse_rule_output(output: &[u8], port: u16) -> bool {
     output.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
+fn netsh_exe() -> std::path::PathBuf {
+    // 优先用 System32 下的绝对路径，避免 GUI 进程 PATH 差异导致找不到 netsh
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let p = std::path::PathBuf::from(root).join("System32").join("netsh.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    std::path::PathBuf::from("netsh")
+}
+
 fn netsh_show(name: &str) -> Option<std::process::Output> {
-    Command::new("netsh")
+    let out = Command::new(netsh_exe())
         .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
         .output()
-        .ok()
+        .ok()?;
+    let ok = out.status.success() && !out.stdout.is_empty();
+    log::info!(
+        target: "shunyu",
+        "[firewall] 查询规则 name={name} status={:?} stdout={} ok={ok}",
+        out.status.code(),
+        out.stdout.len()
+    );
+    Some(out)
 }
 
 pub fn firewall_rule_exists(port: u16) -> bool {
