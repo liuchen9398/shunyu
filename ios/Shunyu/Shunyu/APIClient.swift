@@ -82,8 +82,8 @@ struct APIClient {
         )
     }
 
-    func health() async throws -> HealthInfo {
-        let req = try makeRequest(path: "/api/health", timeout: 4)
+    func health(timeout: TimeInterval = 4) async throws -> HealthInfo {
+        let req = try makeRequest(path: "/api/health", timeout: timeout)
         let (data, http) = try await send(req)
         try checkOK(data, http)
         guard let info = try? JSONDecoder().decode(HealthInfo.self, from: data) else {

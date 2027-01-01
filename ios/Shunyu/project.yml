@@ -23,8 +23,8 @@ targets:
       path: Shunyu/Info.plist
       properties:
         CFBundleDisplayName: 瞬语
-        CFBundleShortVersionString: "0.7.1"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "0.10.0"
+        CFBundleVersion: "8"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -32,6 +32,8 @@ targets:
         NSMicrophoneUsageDescription: 按住说话时需要使用麦克风录制语音。
         NSCameraUsageDescription: 扫描电脑上的配对二维码时需要使用相机。
         NSLocalNetworkUsageDescription: 用于在同一 Wi-Fi 下连接你的电脑客户端，上传语音并接收识别结果。
+        NSBonjourServices:
+          - "_shunyu._tcp"
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:
@@ -53,8 +55,8 @@ targets:
       path: ShunyuShare/Info.plist
       properties:
         CFBundleDisplayName: 瞬语
-        CFBundleShortVersionString: "0.7.1"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "0.10.0"
+        CFBundleVersion: "8"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"

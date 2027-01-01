@@ -94,6 +94,9 @@ final class AppModel: ObservableObject {
     private let cancelThreshold: CGFloat = 70
     private var connectedTicks = 0
     private var flushingOutbox = false
+    private let discovery = BonjourDiscovery()
+    private var discovering = false
+    private var lastDiscoveryAt = Date.distantPast
     private static let pageAnimation = Animation.easeInOut(duration: 0.28)
 
     private enum Keys {
@@ -271,25 +274,7 @@ final class AppModel: ObservableObject {
         for attempt in 0..<2 {
             do {
                 let info = try await client.health()
-                connected = true
-                pairingInvalid = false
-                pcPaused = info.paused ?? false
-                if let name = info.pc_name, !name.isEmpty {
-                    pcName = name
-                } else {
-                    pcName = cfg.name
-                }
-                if let long = info.long_max_seconds, long > 0 {
-                    recordLimit = TimeInterval(min(max(long, 10), 900))
-                } else if let m = info.max_seconds, m > 0 {
-                    recordLimit = TimeInterval(min(max(m, 10), 900))
-                }
-                if let list = info.templates {
-                    templates = list
-                    if !template.isEmpty && !list.contains(where: { $0.id == template }) {
-                        template = ""
-                    }
-                }
+                applyHealth(info, fallbackName: cfg.name)
                 flushOutboxIfNeeded()
                 return true
             } catch {
@@ -308,10 +293,62 @@ final class AppModel: ObservableObject {
                 break
             }
         }
+        // 电脑 IP 变化 / 换 Wi-Fi：通过 mDNS 重新定位已配对电脑，并用已保存 Token 验证
+        if await rediscoverPairedPC() {
+            return true
+        }
         connected = false
         pcPaused = false
         if announceFailure {
             showToast(pairingInvalid ? "配对已失效，请重新扫码配对" : "已保存配对，但暂时连不上电脑")
+        }
+        return false
+    }
+
+    private func applyHealth(_ info: HealthInfo, fallbackName: String) {
+        connected = true
+        pairingInvalid = false
+        pcPaused = info.paused ?? false
+        if let name = info.pc_name, !name.isEmpty {
+            pcName = name
+        } else {
+            pcName = fallbackName
+        }
+        if let long = info.long_max_seconds, long > 0 {
+            recordLimit = TimeInterval(min(max(long, 10), 900))
+        } else if let m = info.max_seconds, m > 0 {
+            recordLimit = TimeInterval(min(max(m, 10), 900))
+        }
+        if let list = info.templates {
+            templates = list
+            if !template.isEmpty && !list.contains(where: { $0.id == template }) {
+                template = ""
+            }
+        }
+    }
+
+    /// 已配对电脑的 IP 变化后，通过 mDNS（`_shunyu._tcp.`）重新发现并用已保存 Token 验证身份。
+    private func rediscoverPairedPC() async -> Bool {
+        guard let cfg = pairing, !pairingInvalid, !discovering else { return false }
+        let now = Date()
+        guard now.timeIntervalSince(lastDiscoveryAt) > 15 else { return false }
+        lastDiscoveryAt = now
+        discovering = true
+        defer { discovering = false }
+        let candidates = await discovery.discoverCandidates(timeout: 2.2)
+        for c in candidates {
+            if c.host == cfg.host && c.port == cfg.port { continue }
+            var updated = cfg
+            updated.host = c.host
+            updated.port = c.port
+            let client = APIClient(config: updated, deviceId: deviceId)
+            if let info = try? await client.health(timeout: 1.5) {
+                pairing = updated
+                PairingStore.save(updated)
+                applyHealth(info, fallbackName: updated.name)
+                flushOutboxIfNeeded()
+                return true
+            }
         }
         return false
     }
@@ -342,6 +379,7 @@ final class AppModel: ObservableObject {
         connected = false
         pairingInvalid = false
         pcPaused = false
+        lastDiscoveryAt = Date.distantPast
         resetToIdle()
         haptic(.success)
         Task { _ = await refreshHealth(announceFailure: true) }
