@@ -1,4 +1,4 @@
-# 瞬语 iOS App（`ios/Shunyu/`，0.10.0）
+# 瞬语 iOS App（`ios/Shunyu/`，0.10.1）
 
 > 对讲机式语音输入器的 iPhone 端：按住说话 → 松开得到整理好的文字 → 预览确认或直发 → 文字出现在 Windows 当前输入框。
 > 界面按 `design/` 的复古对讲机 × 水晶风格设计稿实现。
@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.10.0（build 8，体验版） |
+| 版本 | 0.10.1（build 9，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -30,19 +30,19 @@ ios/Shunyu/
    ├─ ShunyuApp.swift       入口（在 RootView.swift 内）
    ├─ Shunyu.entitlements   App Group entitlement
    ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill
-   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连
+   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连；`AudioLevelModel` 独立电平对象、常驻触觉生成器、Toast 序号/时长
    ├─ BonjourDiscovery.swift 局域网 mDNS 发现（`_shunyu._tcp.`；仅返回候选地址，身份由已保存 Token 调 `/api/health` 验证）
    ├─ APIClient.swift       URLSession 客户端（health / utterance / sendText / uploadMedia / commit / cancel；带 template 参数）
    ├─ Models.swift          PairConfig、PairURI、TemplateInfo、HistoryItem、OutboxItem、接口模型、错误类型
-   ├─ Theme.swift           调色板（Palette）与字体扩展
-   ├─ HomeView.swift        对讲机主界面（顶栏/格栅/状态行/显示屏/操作区/PTT 区/电平条）
+   ├─ Theme.swift           调色板（Palette）、字体扩展、`Motion` 动效曲线、`PressableButtonStyle`、`BackButton`
+   ├─ HomeView.swift        对讲机主界面（顶栏/格栅/状态行/显示屏/操作区/PTT 区/电平条；自适应缩放与状态转场）
    ├─ SendView.swift        发送页（文本编辑/粘贴/发送、相册、扫描、识别文字、待发送计数）
    ├─ DocumentScanner.swift 系统文档扫描器（VisionKit VNDocumentCameraViewController）
    ├─ PTTButtonView.swift   PTT 主键（素材图 + 按下态换文案 + 手势）
    ├─ PairingView.swift     扫码配对页 + 手动输入回退 + GlassField
    ├─ QRScannerView.swift   AVFoundation 二维码扫描（UIViewControllerRepresentable）
    ├─ SettingsView.swift    设置页（含场景模板选择）
-   ├─ HistoryView.swift     历史记录页
+   ├─ HistoryView.swift     记录页（标题“记录”，长文本 6 行截断）
    └─ Assets.xcassets/      AppIcon / bg-metal / ptt-idle / ptt-pressed
 ```
 
@@ -66,13 +66,21 @@ ios/Shunyu/
 - **图片 / 扫描 / OCR（0.6.0）**：发送页 `相册`（选图 → PNG → `POST /api/media?paste=1`）、`扫描`（系统文档扫描器，单页 PNG / 多页 PDF → `/api/media`）、`识别文字`（Vision 本地 OCR 中文/英文 → 填入发送框）；分享扩展（0.5.1/0.6.0）可从任意 App 分享文本/链接/图片/PDF 直达 PC
 - **可编辑预览与长语音（0.7.0）**：预览结果显示为可编辑文本框，点`发送`带编辑后文本提交 `/api/commit`（`text` 字段，历史同步为最终文本）；编辑时收起格栅与 PTT 区、发送/重说按钮保持在键盘上方。录音上限按电脑 `/api/health` 的 `long_max_seconds`（长语音最长 300 秒，旧电脑回退 `max_seconds`），超长语音由 PC 自动分段识别合并成一条成稿；`audio_too_large` 提示为 5 分钟
 - **录音动效（0.7.1）**：录音时显示屏的电平竖线随音量与行波相位起伏流动（`TimelineView` + `Canvas`，60 fps）；上方喇叭格栅的孔洞透出琥珀背光，随音量与错相闪烁的暖光/光晕亮灭（30 fps 分档绘制）；取消区或停止时恢复静态；两个动效均遵循「减弱动态效果」；`AppModel` 电平改为快起慢落平滑
-- **历史**：最近 20 条（文本/时间/是否已发送/模式），点击复制，可清空，可在历史页关闭保留
-- **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、声音与触觉、保留历史记录、版本/型号
+- **历史**：最近 20 条（文本/时间/是否已发送/模式），点击复制，可清空，可在记录页关闭保留（页面标题“记录”，空状态“暂无记录”，长文本 6 行截断）
+- **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、触觉反馈、保留历史记录、版本/型号
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
 - **界面交互（M2）**：
   - 首页只保留 PTT 两侧的「记录 / 设置」两个侧键（已移除顶栏重复的设置圆钮）
   - Home ↔ 设置 ↔ 历史 ↔ 重新扫码配对 全部带 0.28 秒滑入滑出 + 透明度过渡；每个二级页铺自己的不透明 `MetalBackground`，重扫/历史覆盖在设置页上不再透出下层内容（层级：Home 0 / 设置 3 / 历史 4 / 重扫配对 10 / Toast 20）
   - 显示卡与操作区随状态机有轻过渡（0.2 秒）
+- **动画与交互打磨（0.10.1）**：
+  - 统一动效曲线 `Motion`（tap/state/quick/page/panel）；`PressableButtonStyle` 按压反馈覆盖各页面按钮、设置行、历史卡片；返回按钮统一 `BackButton`（视觉 36pt / 命中区 44pt）
+  - PTT：常态/按下素材交叉淡入、按下 spring 缩放、按下浮层 transition；取消区文案/浮层/卡片/格栅暖光/`pttCaption` 过渡
+  - 状态转场：显示卡内容与操作区 `.id(phase)` + opacity/scale；状态行连接/阶段过渡、计时数字 `.contentTransition(.numericText())`；Toast 同文案可重触发（`toastSeq`）且时长随字数 1.9–4 秒
+  - 性能：录音电平单独 `AudioLevelModel`（仅格栅/电平条观察），首页不再 20Hz 重算；`elapsed` 按整秒发布；常驻触觉生成器 `prepare()` 预热
+  - 自适应：`GeometryReader` 按可用高度等比压缩格栅/显示屏/PTT（SE/mini 不溢出）；预览编辑时显示屏高度随可用高度伸缩
+  - 发送页：OCR `isRecognizing`（按钮禁用、`识别中…`）、`ScrollView` 避免键盘溢出、空草稿占位 `输入要发送的文字`；配对页：从系统设置返回刷新相机权限、扫码框扫描线动画、手动区 chevron 旋转与展开过渡
+  - 减弱动态效果：Grille/LevelBars 停动画、页面转场改纯淡入淡出、扫描线关闭
 
 ## 构建与安装（无 Mac）
 
@@ -89,13 +97,13 @@ ios/Shunyu/
 3. 手机打开「瞬语」→ 允许相机/麦克风/本地网络权限 → 扫描二维码（或手动输入）→ 状态行显示“已连接 · DESKTOP-57JJIRK”
 4. 电脑鼠标点目标输入框 → 手机按住 PTT 说话 → 松手 → 预览点“发送”或直发模式直接写入
 5. 场景模板：电脑端 `rules.yaml` 的 `templates`（默认 待办 / 邮件 / 引用 / 需求整理 / 会议纪要；后两项 `engine: llm`，在线或本地模型整理）；模板列表由电脑端 `/api/health` 下发，手机设置页选择后生效
-6. 词典/热词：托盘「词典与热词…」里添加（如 `sidely → Sideloadly`）保存即可生效
+6. 词典/热词：托盘「词典与热词」里添加（如 `sidely → Sideloadly`）保存即可生效
 7. 说“换行 / 新段落 / 删除上一句”使用语音口令（独立出现时生效）
 
 ## 说明
 
 - M0/M1 实测记录见 `../../docs/M0-验证记录.md`、`../../docs/M1-验证记录.md`；M2 交付与验证见 `../../docs/M2-验证记录.md`
-- App 端历史与电脑端历史互相独立；电脑端历史在托盘“最近历史”里
+- App 端历史与电脑端历史互相独立；电脑端历史在托盘“记录”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
-- 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0）
-- 当前未签名 IPA：0.10.0 build 8，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小、SHA-256 与云端构建号见 `../../docs/0.10.0-验证记录.md`
+- 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0、0.10.1 打磨）
+- 当前未签名 IPA：0.10.1 build 9，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,583,607 字节，SHA-256 `A915F31C8927D661CE9D9C8173B0983181F6561C3B97CE58DB0E368867EEA13A`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
