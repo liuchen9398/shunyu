@@ -192,6 +192,10 @@ struct SettingsView: View {
                 model.toggleHaptics()
             }
             divider
+            tapRow(title: "音效反馈", value: model.soundEnabled ? "开启" : "关闭") {
+                model.toggleSound()
+            }
+            divider
             tapRow(title: "保留历史记录", value: model.keepHistory ? "20 条" : "已关闭") {
                 model.openHistory()
             }
@@ -202,7 +206,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         VStack(spacing: 0) {
-            plainRow(title: "版本", value: "0.10.2 · 体验版")
+            plainRow(title: "版本", value: "0.10.3 · 体验版")
             divider
             plainRow(title: "型号", value: "SHUNYU SY-01")
         }

@@ -493,8 +493,11 @@ struct StatusLineView: View {
 
 struct DisplayCardView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var previewFocused: FocusState<Bool>.Binding
     var height: CGFloat = 170
+    /// 状态变化时边框光晕脉冲（预览琥珀 / 发送成功绿 / 出错红）。
+    @State private var edgePulse = false
 
     var body: some View {
         GlassCard(cornerRadius: 28) {
@@ -536,9 +539,36 @@ struct DisplayCardView: View {
             .frame(height: height)
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .stroke(pulseColor.opacity(edgePulse ? 0 : 0.9), lineWidth: 2)
+                .shadow(color: pulseColor.opacity(edgePulse ? 0 : 0.55), radius: 12)
+                .allowsHitTesting(false)
+        )
         .frame(height: height)
         .animation(Motion.state, value: model.phase)
         .animation(Motion.quick, value: model.inCancelZone)
+        .onChange(of: model.phase) { _, phase in
+            triggerEdgePulse(for: phase)
+        }
+    }
+
+    private var pulseColor: Color {
+        switch model.phase {
+        case .preview: return Palette.amber
+        case .sent: return Palette.green
+        case .error: return Palette.red
+        default: return .clear
+        }
+    }
+
+    private func triggerEdgePulse(for phase: Phase) {
+        guard phase == .preview || phase == .sent || phase == .error, !reduceMotion else { return }
+        // 先渲染一次高亮描边，再在下一帧淡出（同帧内 false→true 不会产生过渡）
+        edgePulse = false
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.7)) { edgePulse = true }
+        }
     }
 
     private var tagText: String {
@@ -642,25 +672,7 @@ struct DisplayCardView: View {
             .padding(.top, 6)
 
         case .sent:
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Palette.green)
-                    Text("已发送到电脑")
-                        .font(.cn(22, .bold))
-                        .tracking(2)
-                        .foregroundStyle(Palette.ivory)
-                }
-                Text(model.currentText.replacingOccurrences(of: "\n", with: " "))
-                    .font(.cn(12.5, .regular))
-                    .lineSpacing(3)
-                    .foregroundStyle(Palette.muted)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .padding(.horizontal, 6)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            SentResultView(text: model.currentText)
 
         case .error:
             VStack(spacing: 6) {
@@ -680,6 +692,57 @@ struct DisplayCardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.top, 6)
+        }
+    }
+}
+
+/// 发送成功态：勾号弹入 + 绿色光环扩散（减弱动态效果时直接显示静态结果）。
+struct SentResultView: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var checkIn = false
+    @State private var ring = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .stroke(Palette.green.opacity(ring ? 0 : 0.55), lineWidth: 2)
+                    .frame(width: 40, height: 40)
+                    .scaleEffect(ring ? 2.0 : 0.65)
+                    .opacity(ring ? 0 : 0.9)
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(Palette.green)
+                        .scaleEffect(checkIn ? 1 : 0.35)
+                        .opacity(checkIn ? 1 : 0)
+                    Text("已发送到电脑")
+                        .font(.cn(22, .bold))
+                        .tracking(2)
+                        .foregroundStyle(Palette.ivory)
+                        .opacity(checkIn ? 1 : 0)
+                        .offset(x: checkIn ? 0 : 6)
+                }
+            }
+            .frame(height: 40)
+            Text(text.replacingOccurrences(of: "\n", with: " "))
+                .font(.cn(12.5, .regular))
+                .lineSpacing(3)
+                .foregroundStyle(Palette.muted)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            if reduceMotion {
+                checkIn = true
+                ring = true
+                return
+            }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.58)) { checkIn = true }
+            withAnimation(.easeOut(duration: 0.75).delay(0.05)) { ring = true }
         }
     }
 }

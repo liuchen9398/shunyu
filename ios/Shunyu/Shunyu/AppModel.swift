@@ -63,6 +63,9 @@ final class AppModel: ObservableObject {
     @Published var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }
     }
+    @Published var soundEnabled: Bool {
+        didSet { defaults.set(soundEnabled, forKey: Keys.soundEnabled) }
+    }
     @Published var keepHistory: Bool {
         didSet {
             defaults.set(keepHistory, forKey: Keys.keepHistory)
@@ -122,6 +125,7 @@ final class AppModel: ObservableObject {
         static let cleanMode = "cleanMode"
         static let keepScreenOn = "keepScreenOn"
         static let hapticsEnabled = "hapticsEnabled"
+        static let soundEnabled = "soundEnabled"
         static let keepHistory = "keepHistory"
         static let history = "history"
         static let template = "template"
@@ -143,6 +147,7 @@ final class AppModel: ObservableObject {
         self.cleanMode = d.string(forKey: Keys.cleanMode) ?? "light"
         self.keepScreenOn = d.object(forKey: Keys.keepScreenOn) as? Bool ?? true
         self.hapticsEnabled = d.object(forKey: Keys.hapticsEnabled) as? Bool ?? true
+        self.soundEnabled = d.object(forKey: Keys.soundEnabled) as? Bool ?? true
         self.keepHistory = d.object(forKey: Keys.keepHistory) as? Bool ?? true
         self.template = d.string(forKey: Keys.template) ?? ""
         if self.keepHistory, let data = d.data(forKey: Keys.history),
@@ -401,6 +406,7 @@ final class AppModel: ObservableObject {
         lastDiscoveryAt = Date.distantPast
         resetToIdle()
         haptic(.success)
+        sound(.sent)
         Task { _ = await refreshHealth(announceFailure: true) }
     }
 
@@ -473,6 +479,13 @@ final class AppModel: ObservableObject {
 
     func toggleHaptics() {
         hapticsEnabled.toggle()
+    }
+
+    func toggleSound() {
+        soundEnabled.toggle()
+        if soundEnabled {
+            sound(.preview)
+        }
     }
 
     // MARK: - 历史
@@ -573,11 +586,13 @@ final class AppModel: ObservableObject {
                 if res.sent == true {
                     self.sendDidSucceed(text: res.text ?? text, id: res.id)
                     self.haptic(.success)
+                    self.sound(.sent)
                     self.showToast("已发送到电脑")
                 } else {
                     let message = res.message ?? "粘贴失败，请检查电脑焦点窗口"
                     self.historyAddOrUpdate(id: res.id ?? UUID().uuidString, text: res.text ?? text, mode: "raw", sent: false)
                     self.haptic(.warning)
+                    self.sound(.error)
                     self.showToast(message)
                 }
                 self.sendDraft = ""
@@ -588,14 +603,17 @@ final class AppModel: ObservableObject {
                     self.enqueueOutbox(text)
                     self.sendDraft = ""
                     self.haptic(.warning)
+                    self.sound(.cancel)
                     self.showToast("已排队，连接电脑后自动发送")
                 } else if kind == .token {
                     self.connected = false
                     self.pairingInvalid = true
                     self.haptic(.error)
+                    self.sound(.error)
                     self.showToast("配对已失效，请重新扫码配对")
                 } else {
                     self.haptic(.error)
+                    self.sound(.error)
                     self.showToast(self.describe(error))
                 }
 
@@ -635,6 +653,7 @@ final class AppModel: ObservableObject {
             }
             if sentAny {
                 self.haptic(.success)
+                self.sound(.sent)
                 self.showToast("已发送到电脑")
             }
         }
@@ -651,6 +670,7 @@ final class AppModel: ObservableObject {
             pairingInvalid = true
         }
         haptic(.error)
+        sound(.error)
         if kind == .token {
             showToast("配对已失效，请重新扫码配对")
         } else {
@@ -673,6 +693,7 @@ final class AppModel: ObservableObject {
                 _ = try await client.uploadMedia(data: data, mime: mime, filename: filename, paste: paste)
                 self.connected = true
                 self.haptic(.success)
+                self.sound(.sent)
                 self.showToast("已发送到电脑")
             } catch {
                 self.handleMediaError(error)
@@ -754,10 +775,13 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.isRecognizing = false
                 if text.isEmpty {
+                    self.haptic(.warning)
+                    self.sound(.error)
                     self.showToast("没有可发送的文本")
                 } else {
                     self.sendDraft = text
                     self.haptic(.success)
+                    self.sound(.preview)
                 }
             }
         }
@@ -806,6 +830,12 @@ final class AppModel: ObservableObject {
             hapticNotify.notificationOccurred(.warning)
             hapticNotify.prepare()
         }
+    }
+
+    /// 音效反馈（独立于触觉开关；由 `SoundFeedback` 合成短提示音）。
+    private func sound(_ cue: SoundFeedback.Cue) {
+        guard soundEnabled else { return }
+        SoundFeedback.shared.play(cue)
     }
 
     private func updateIdleTimer() {
@@ -937,6 +967,7 @@ final class AppModel: ObservableObject {
                     self.connected = true
                     if let uid = self.resultUid { self.historyMarkSent(id: uid, text: edited) }
                     self.haptic(.success)
+                    self.sound(.sent)
                     self.scheduleSentReset()
                     self.updateIdleTimer()
                 } else {
@@ -946,6 +977,7 @@ final class AppModel: ObservableObject {
                     self.errorRetry = .commit(id)
                     self.showToast(message)
                     self.haptic(.error)
+                    self.sound(.error)
                 }
             } catch {
                 let kind = self.classify(error)
@@ -959,6 +991,7 @@ final class AppModel: ObservableObject {
                     self.errorRetry = .commit(id)
                     self.showToast(message)
                     self.haptic(.error)
+                    self.sound(.error)
                     self.updateIdleTimer()
                 }
             }
@@ -1040,6 +1073,7 @@ final class AppModel: ObservableObject {
                 phase = .sent
                 historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: true)
                 haptic(.success)
+                sound(.sent)
                 scheduleSentReset()
             } else if direct {
                 // 直发但电脑端粘贴失败：回到预览，可点“发送”重试
@@ -1053,6 +1087,7 @@ final class AppModel: ObservableObject {
                 phase = .preview
                 historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
                 haptic(.warning)
+                sound(.error)
             } else {
                 errorMessage = nil
                 errorKind = .none
@@ -1064,6 +1099,7 @@ final class AppModel: ObservableObject {
                 phase = .preview
                 historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
                 haptic(.light)
+                sound(.preview)
             }
             updateIdleTimer()
         } catch {
@@ -1129,6 +1165,7 @@ final class AppModel: ObservableObject {
         if kind == .token { pairingInvalid = true }
         if kind == .paused { pcPaused = true }
         haptic(.error)
+        sound(.error)
         updateIdleTimer()
     }
 
@@ -1240,7 +1277,11 @@ final class AppModel: ObservableObject {
         elapsed = 0
         level = 0
         phase = .idle
-        if withToast { showToast("已取消") }
+        if withToast {
+            haptic(.light)
+            sound(.cancel)
+            showToast("已取消")
+        }
         updateIdleTimer()
     }
 
@@ -1270,6 +1311,8 @@ final class AppModel: ObservableObject {
         guard duration >= 0.35 else {
             elapsed = 0
             phase = .idle
+            haptic(.warning)
+            sound(.cancel)
             showToast("按住说话（时间太短）")
             updateIdleTimer()
             return
@@ -1279,6 +1322,9 @@ final class AppModel: ObservableObject {
         errorMessage = nil
         errorKind = .none
         errorRetry = .upload(data)
+        // 松手结束录音：短促“松手音” + 中等触觉，随后进入识别中状态（卡片切换动画）
+        haptic(.medium)
+        sound(.end)
         phase = .processing
         updateIdleTimer()
         Task { @MainActor [weak self] in
