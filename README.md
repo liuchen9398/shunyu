@@ -3,8 +3,8 @@
 手机对讲机式语音输入器：iPhone 按住说话，Windows 电脑光标处自动出字。
 
 - 手机端：原生 iOS App（SwiftUI）
-- 电脑端：**Windows 原生客户端（Rust + egui，`pc-rust/`，`0.7.1-native`）**；旧 Python 客户端保留在 `pc/` 作为回退
-- 识别与整理：Windows 本地（sherpa-onnx + SenseVoiceSmall + 规则整理）
+- 电脑端：**Windows 原生客户端（Rust + egui，`pc-rust/`，`0.8.5-native`）**；旧 Python 客户端保留在 `pc/` 作为回退
+- 识别与整理：Windows 本地（sherpa-onnx + SenseVoiceSmall + 规则整理 + 可选本地极小模型润色）
 - 连接方式：同一 Wi‑Fi 局域网，二维码配对
 - 目标：先做体验版自用验证，不上架
 
@@ -25,15 +25,17 @@
 - [0.6.0 验证记录](docs/0.6.0-验证记录.md) — 扫描与图片投送 + OCR：PC `/api/media`（PNG/PDF 收件箱 + 图片剪贴板）、iOS 相册/扫描/OCR、分享扩展图片/PDF；云构建与 live 实测
 - [0.7.0 验证记录](docs/0.7.0-验证记录.md) — 长语音分段（≤300 秒、成稿一条历史）、预览可编辑（`/api/commit` 可选 `text`）、规则整理增强（规范清洗/改口/ITN/自定义替换/轻结构化）+ 58 条回归样本；云构建与 live 实测
 - [0.7.1 验证记录](docs/0.7.1-验证记录.md) — iOS 录音动效：电平竖线行波律动、复古喇叭格栅随音量背光闪烁；CI 构建与 IPA 更新
+- [0.8.0 验证记录](docs/0.8.0-验证记录.md) — 第二层本地极小模型润色：模型清单/导入校验 SHA-256、llama.cpp 常驻推理（Job Object）、`engine: llm` 模板、超时/缺失/超长回退与真实模型实测（PC `0.8.5-native`）
 - [无 Mac 构建 iOS IPA](ios/无Mac构建IPA.md) — GitHub Actions（macOS runner）出未签名 IPA + Sideloadly 装真机
 
 ## 代码
 
-- `pc-rust/` — **Windows 原生客户端（当前主用，Rust + egui，`0.7.1-native`）**
-  - 单文件 `pc-rust\dist\Shunyu.exe`（约 29.6 MB，无 Python 依赖）；启动即出 HTTP/窗口/托盘，模型后台加载
+- `pc-rust/` — **Windows 原生客户端（当前主用，Rust + egui，`0.8.5-native`）**
+  - 单文件 `pc-rust\dist\Shunyu.exe`（约 31.7 MB，无 Python 依赖）；启动即出 HTTP/窗口/托盘，模型后台加载
   - 原生 Fluent 风格单窗口（概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置）+ 原生系统托盘；协议兼容 iOS，配置/规则/历史/Token 共用 `%APPDATA%\shunyu`
+  - 可选第二层本地极小模型润色：`pc-rust/models/llm-models.json` 清单（Qwen2.5-0.5B-Instruct Q4_K_M 491 MB / Q4_0 429 MB，≤500 MB，SHA-256 校验），外置 `llama-server.exe`（`%APPDATA%\shunyu\llm\` 或 exe 同目录/`llm\`），模型放 `%APPDATA%\shunyu\models\llm\<id>.gguf`；设置页「智能润色」开关/模型/状态/打开下载页/选择模型文件/重新扫描/运行环境下载页/润色线程数；缺失/损坏/超时/超长/输出异常全部回退规则结果
   - `pc-rust\README.md`：构建（GitHub Actions 云构建，或本地 `cargo build --release`）、运行、协议、目录与已知限制
-  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`，产物 `Shunyu-<VERSION>.exe`（artifact `Shunyu-windows-exe`，监听 `pc-rust` 构建输入；版本号来自 `pc-rust/VERSION`，当前 `0.7.1-native`），构建后下载到 `pc-rust\dist\`
+  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release`（63 项）+ `cargo build --release`，产物 `Shunyu-<VERSION>.exe`（artifact `Shunyu-windows-exe`，监听 `pc-rust` 构建输入；版本号来自 `pc-rust/VERSION`，当前 `0.8.5-native`），构建后下载到 `pc-rust\dist\`
 - `pc/` — Windows 客户端（旧 Python M2 版本 `0.3.0-m2`，保留作为参考/回退）
   - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
   - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
@@ -57,5 +59,6 @@
 - 0.6.0（PC `0.6.0-native` / iOS `0.6.0` build 5）：**PC 已云构建、实测并替换运行；iOS 云构建通过，待真机确认** — `POST /api/media`（PNG/PDF ≤20 MB，存 `%APPDATA%\shunyu\inbox`，PNG 可写剪贴板）、iOS 发送页「相册 / 扫描 / 识别文字」（Vision OCR）、分享扩展支持图片/PDF；详见 [docs/0.6.0-验证记录.md](docs/0.6.0-验证记录.md)
 - 0.7.0（PC `0.7.1-native` / iOS `0.7.0` build 6）：**PC 已云构建、实测并替换运行；iOS 云构建通过，待真机确认** — 长语音（≤300 秒自动分段识别合并为一条成稿）、预览可编辑（`/api/commit` 可选 `text`，历史同步最终文本）、第一层规则整理增强（规范清洗/改口/填充词与重复/百分比 ITN/自定义 `replacements`/轻结构化 `1.` 列表、`max_chars` 3000 且超长不截断）+ 58 条回归样本；PC 测试 50 项通过；详见 [docs/0.7.0-验证记录.md](docs/0.7.0-验证记录.md)
 - 0.7.1（iOS `0.7.1` build 7）：**云构建通过，待真机确认** — 录音时显示屏电平竖线随音量与行波相位起伏（60 fps Canvas）、上方喇叭格栅孔洞透出琥珀背光并错相闪烁（30 fps 分档绘制），取消/停止熄灭，遵循减弱动态效果；PC 端未改动；详见 [docs/0.7.1-验证记录.md](docs/0.7.1-验证记录.md)
-- 等待：用 Sideloadly 重签安装最新的 `0.7.0` build 6 未签名 IPA 并在真机确认 0.5.0–0.7.0 的待验项（发送页/分享扩展/App Group、相册/扫描/OCR、预览可编辑与长语音）；原生客户端建议人工右键托盘走一遍菜单（待确认项）
-- 下一步：**0.8.0 第二层本地极小模型润色**（≤500 MB 模型清单/外链下载/导入校验、llama.cpp、`engine: llm` 模板、失败回退第一层）
+- 0.8.0（PC 0.8.0 系列迭代至 `0.8.5-native`；iOS 无改动）：**PC 已云构建、实测并替换运行** — 第二层本地极小模型润色：`pc-rust/models/llm-models.json` 清单（Qwen2.5-0.5B-Instruct Q4_K_M 491 MB / Q4_0 429 MB，大小+SHA-256+许可证+ModelScope/HF 链接，不内嵌 exe）；设置页「智能润色」开关、模型、状态、打开下载页 / 选择模型文件 / 重新扫描 / 运行环境下载页、润色线程数；导入复制并校验 SHA-256 → `verified.json`；外置 llama.cpp `llama-server.exe` 懒启动常驻（`-c 2048 -np 1`，4 线程实测常驻约 0.3–0.6 s/次，冷启动约 2.3 s），Job Object 确保退出/强杀不留子进程；`rules.yaml` 模板新增 `engine: rule|llm` 与 `prompt`；默认短润色含 few-shot 与英文数字 token 保留校验；未下载/缺运行环境/超长（>240 字）/超时（默认 9 s）/输出异常全部回退规则结果；响应新增 `llm` 与 `timings.llm_ms`，health 新增 `llm` 与 `features` 的 `llm_local`、`templates[].engine`；PC 测试 63 项通过；详见 [docs/0.8.0-验证记录.md](docs/0.8.0-验证记录.md)
+- 等待：用 Sideloadly 重签安装最新的 `0.7.1` build 7 未签名 IPA（`ios\Shunyu\build-out\Shunyu-unsigned.ipa`，2,559,152 字节）并在真机确认 0.5.0–0.7.1 的待验项（发送页/分享扩展/App Group、相册/扫描/OCR、预览可编辑与长语音、录音动效）；PC 设置页「智能润色」按钮点击/文件选择框/下载页打开与托盘菜单建议人工点一次确认
+- 下一步：**0.9.0 第三层在线 API 大模型**（DeepSeek `deepseek-flash` 预设 + 自定义 OpenAI 兼容；Key 存 Windows 凭据管理器/DPAPI；用量统计与每日上限；长结构化模板；失败回退第二层/第一层）
