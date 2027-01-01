@@ -530,8 +530,8 @@ impl Runtime {
             rules.templates.iter().find(|t| t.id == tid && t.format.contains("{text}"))
         });
         let engine = tpl.map(|t| t.engine.as_str()).unwrap_or("rule");
-        let prompt = if engine == "llm" {
-            tpl.and_then(|t| t.prompt.as_deref()).map(str::trim).filter(|p| !p.is_empty())
+        let prompt: Option<&str> = if engine == "llm" {
+            tpl.map(|t| t.prompt.trim()).filter(|p| !p.is_empty())
         } else {
             None
         };

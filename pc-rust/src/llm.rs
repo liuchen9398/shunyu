@@ -26,7 +26,17 @@ pub const LLM_SERVER_START_TIMEOUT_MS: u64 = 10_000;
 const LLM_CONTEXT_TOKENS: &str = "2048";
 const DEFAULT_TIMEOUT_MS: u32 = 9000;
 
-pub const DEFAULT_POLISH_PROMPT: &str = "你是中文语音输入的口述整理助手。对用户给出的文本做最小必要的润色：去掉口语残留、理顺语序、补全标点；保持原意、数字、英文、专有名词、换行与列表格式不变；不扩写、不解释；只输出润色后的文本。";
+pub const DEFAULT_POLISH_PROMPT: &str = "你是中文语音转写文本的润色助手。把输入整理成通顺、简洁、自然的书面中文：去掉口语残留和重复，把口头表达改为书面表达，理顺语序，补全标点；保留原意、数字、英文、专有名词、换行与列表格式；不扩写、不解释、不添加新信息；只输出润色后的文本。";
+
+/// 默认短润色的 few-shot 示例（只展示风格；自定义模板 prompt 不使用）。
+const POLISH_EXAMPLES: &[(&str, &str)] = &[
+    ("嗯，那个，我们明天下午三点开会吧，然后你记得把合同带上。", "我们明天下午三点开会，请记得带上合同。"),
+    (
+        "这个这个，我觉得吧，还是先把需求梳理清楚，然后再开始写代码，不然的话后面返工很麻烦。",
+        "我觉得还是先把需求梳理清楚，再开始写代码，否则后面返工很麻烦。",
+    ),
+    ("1. 买牛奶。\n2. 交水费。\n3. 写报告。", "1. 买牛奶。\n2. 交水费。\n3. 写报告。"),
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeSpec {
@@ -227,15 +237,19 @@ pub fn find_runtime(data_dir: &Path) -> Option<PathBuf> {
 // ------------------------------------------------------------ 提示词与输出清洗
 
 pub fn build_chat_body(spec: &ModelSpec, input: &str, prompt: Option<&str>) -> Value {
-    let system = match prompt.map(|p| p.trim()).filter(|p| !p.is_empty()) {
-        Some(p) => format!("{p}\n只输出处理后的文本，不要解释、不要加引号或前后缀。"),
-        None => DEFAULT_POLISH_PROMPT.to_string(),
-    };
+    let custom = prompt.map(|p| p.trim()).filter(|p| !p.is_empty());
+    let base = custom.unwrap_or(DEFAULT_POLISH_PROMPT);
+    let system = format!("{base}\n只输出处理后的文本，不要解释、不要加引号或前后缀。");
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    if custom.is_none() {
+        for (u, a) in POLISH_EXAMPLES {
+            messages.push(json!({"role": "user", "content": u}));
+            messages.push(json!({"role": "assistant", "content": a}));
+        }
+    }
+    messages.push(json!({"role": "user", "content": input}));
     let mut body = json!({
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": input}
-        ],
+        "messages": messages,
         "max_tokens": spec.max_output.clamp(32, 512),
         "temperature": 0.2,
         "top_p": 0.9,
@@ -334,7 +348,37 @@ pub fn validate_output(input: &str, output: &str) -> Result<String, String> {
             return Err("输出不符合要求".to_string());
         }
     }
+    // 输入中的英文/数字关键 token（长度 ≥2）必须保留，防止极小模型漏词或翻译专有名词
+    let out_lower = out.to_ascii_lowercase();
+    for tok in key_tokens(input) {
+        if !out_lower.contains(&tok.to_ascii_lowercase()) {
+            return Err("输出缺少关键内容".to_string());
+        }
+    }
     Ok(out.to_string())
+}
+
+/// 提取输入里的英文/数字 token（长度 ≥2）。
+fn key_tokens(input: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<String>| {
+        if cur.chars().count() >= 2 && !out.iter().any(|x| x.eq_ignore_ascii_case(cur.as_str())) {
+            out.push(cur.clone());
+        }
+        cur.clear();
+    };
+    for c in input.chars() {
+        if c.is_ascii_alphanumeric() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            flush(&mut cur, &mut out);
+        }
+    }
+    if !cur.is_empty() {
+        flush(&mut cur, &mut out);
+    }
+    out
 }
 
 // ------------------------------------------------------------ 服务状态
@@ -546,66 +590,10 @@ impl LlmService {
         }
         // 停止常驻推理进程，避免覆盖/重命名正在使用的模型文件
         self.stop();
-        let result: Result<(), String> = (|| {
-            let spec = find_model(&model_id).cloned().ok_or_else(|| "未找到模型".to_string())?;
-            let meta = std::fs::metadata(&src).map_err(|_| "模型文件不存在".to_string())?;
-            if meta.len() != spec.size {
-                return Err("模型文件大小不匹配".to_string());
-            }
-            let dir = models_dir(&self.data_dir);
-            std::fs::create_dir_all(&dir).map_err(|_| "创建模型目录失败".to_string())?;
-            let target = model_path(&self.data_dir, &spec.id);
-            let part = dir.join(format!("{}.gguf.part", spec.id));
-            let src_abs = std::fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
-            let tgt_abs = std::fs::canonicalize(&target).ok();
-            let same_as_target = tgt_abs.as_deref() == Some(src_abs.as_path());
-            if !same_as_target {
-                let _ = std::fs::remove_file(&part);
-                std::fs::copy(&src, &part).map_err(|_| "复制模型文件失败".to_string())?;
-            }
-            let verify_path = if same_as_target { target.clone() } else { part.clone() };
-            let pmeta = match std::fs::metadata(&verify_path) {
-                Ok(m) => m,
-                Err(_) => {
-                    let _ = std::fs::remove_file(&part);
-                    return Err("模型文件不存在".to_string());
-                }
-            };
-            if pmeta.len() != spec.size {
-                let _ = std::fs::remove_file(&part);
-                return Err("模型文件大小不匹配".to_string());
-            }
-            let sha = match sha256_file(&verify_path) {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = std::fs::remove_file(&part);
-                    return Err("读取模型文件失败".to_string());
-                }
-            };
-            if !sha.eq_ignore_ascii_case(&spec.sha256) {
-                let _ = std::fs::remove_file(&part);
-                return Err("模型文件校验失败".to_string());
-            }
-            if !same_as_target {
-                if target.exists() {
-                    let _ = std::fs::remove_file(&target);
-                }
-                std::fs::rename(&part, &target).map_err(|_| "保存模型文件失败".to_string())?;
-            }
-            let final_meta = std::fs::metadata(&target).map_err(|_| "模型文件不存在".to_string())?;
-            let mut verified = load_verified(&self.data_dir);
-            verified.insert(
-                spec.id.clone(),
-                VerifiedInfo { sha256: sha, size: spec.size, mtime_ms: mtime_ms(&final_meta) },
-            );
-            save_verified(&self.data_dir, &verified).map_err(|_| "保存校验记录失败".to_string())?;
-            let mut inner = self.inner.lock().unwrap();
-            if inner.model_id == spec.id {
-                stop_child(&mut inner);
-                self.view.lock().unwrap().loaded = false;
-            }
-            Ok(())
-        })();
+        let result = match find_model(&model_id).cloned() {
+            Some(spec) => self.import_verified(&src, &spec),
+            None => Err("未找到模型".to_string()),
+        };
         let mut v = self.view.lock().unwrap();
         v.verifying = false;
         match result {
@@ -620,6 +608,67 @@ impl LlmService {
                 v.error_model = model_id;
             }
         }
+    }
+
+    /// 复制并校验指定模型文件（导入核心；测试用自定义 spec 的小文件覆盖成功/校验失败路径）。
+    fn import_verified(&self, src: &Path, spec: &ModelSpec) -> Result<(), String> {
+        let meta = std::fs::metadata(src).map_err(|_| "模型文件不存在".to_string())?;
+        if meta.len() != spec.size {
+            return Err("模型文件大小不匹配".to_string());
+        }
+        let dir = models_dir(&self.data_dir);
+        std::fs::create_dir_all(&dir).map_err(|_| "创建模型目录失败".to_string())?;
+        let target = model_path(&self.data_dir, &spec.id);
+        let part = dir.join(format!("{}.gguf.part", spec.id));
+        let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        let tgt_abs = std::fs::canonicalize(&target).ok();
+        let same_as_target = tgt_abs.as_deref() == Some(src_abs.as_path());
+        if !same_as_target {
+            let _ = std::fs::remove_file(&part);
+            std::fs::copy(src, &part).map_err(|_| "复制模型文件失败".to_string())?;
+        }
+        let verify_path = if same_as_target { target.clone() } else { part.clone() };
+        let pmeta = match std::fs::metadata(&verify_path) {
+            Ok(m) => m,
+            Err(_) => {
+                let _ = std::fs::remove_file(&part);
+                return Err("模型文件不存在".to_string());
+            }
+        };
+        if pmeta.len() != spec.size {
+            let _ = std::fs::remove_file(&part);
+            return Err("模型文件大小不匹配".to_string());
+        }
+        let sha = match sha256_file(&verify_path) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = std::fs::remove_file(&part);
+                return Err("读取模型文件失败".to_string());
+            }
+        };
+        if !sha.eq_ignore_ascii_case(&spec.sha256) {
+            let _ = std::fs::remove_file(&part);
+            return Err("模型文件校验失败".to_string());
+        }
+        if !same_as_target {
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+            std::fs::rename(&part, &target).map_err(|_| "保存模型文件失败".to_string())?;
+        }
+        let final_meta = std::fs::metadata(&target).map_err(|_| "模型文件不存在".to_string())?;
+        let mut verified = load_verified(&self.data_dir);
+        verified.insert(
+            spec.id.clone(),
+            VerifiedInfo { sha256: sha, size: spec.size, mtime_ms: mtime_ms(&final_meta) },
+        );
+        save_verified(&self.data_dir, &verified).map_err(|_| "保存校验记录失败".to_string())?;
+        let mut inner = self.inner.lock().unwrap();
+        if inner.model_id == spec.id {
+            stop_child(&mut inner);
+            self.view.lock().unwrap().loaded = false;
+        }
+        Ok(())
     }
 
     /// 重新扫描模型目录：未验证/文件变化时重新计算 SHA-256；不匹配则移除校验记录。
@@ -1016,14 +1065,24 @@ mod tests {
     fn prompt_building_and_cleanup() {
         let spec = manifest().models.iter().find(|m| m.recommended).unwrap();
         let body = build_chat_body(spec, "你好", None);
-        assert_eq!(body["messages"][1]["content"], "你好");
-        assert!(body["messages"][0]["content"].as_str().unwrap().contains("润色"));
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["role"], "system");
+        let sys0 = msgs[0]["content"].as_str().unwrap();
+        assert!(sys0.contains("润色") && sys0.contains("只输出处理后的文本"));
+        assert!(msgs.len() >= 4);
+        assert_eq!(msgs[1]["role"], "user");
+        assert_eq!(msgs[2]["role"], "assistant");
+        assert_eq!(msgs[msgs.len() - 1]["role"], "user");
+        assert_eq!(msgs[msgs.len() - 1]["content"], "你好");
         assert_eq!(body["stream"], false);
         assert_eq!(body["max_tokens"], spec.max_output.min(512));
         assert!(body.get("chat_template_kwargs").is_none());
 
         let custom = build_chat_body(spec, "你好", Some("把内容整理成待办"));
-        let sys = custom["messages"][0]["content"].as_str().unwrap();
+        let cmsgs = custom["messages"].as_array().unwrap();
+        assert_eq!(cmsgs.len(), 2);
+        assert_eq!(cmsgs[1]["content"], "你好");
+        let sys = cmsgs[0]["content"].as_str().unwrap();
         assert!(sys.starts_with("把内容整理成待办"));
         assert!(sys.contains("只输出处理后的文本"));
 
@@ -1049,6 +1108,63 @@ mod tests {
         assert_eq!(parse_chat_content(r#"{"choices":[{"message":{"content":"你好。"}}]}"#).unwrap(), "你好。");
         assert!(parse_chat_content("not json").is_err());
         assert!(parse_chat_content(r#"{"choices":[]}"#).is_err());
+
+        // 英文/数字关键 token 必须保留
+        assert_eq!(
+            validate_output("打开 ChatGPT 搜索 React 文档", "打开 ChatGPT 搜索 React 文档。").unwrap(),
+            "打开 ChatGPT 搜索 React 文档。"
+        );
+        assert!(validate_output("打开 ChatGPT 搜索 React 文档", "我来帮你搜索文档。").is_err());
+        assert!(validate_output("预算 100 元", "预算一百元。").is_err());
+        assert_eq!(validate_output("价格是 25% 左右", "价格是 25% 左右。").unwrap(), "价格是 25% 左右。");
+        let toks: Vec<&str> = key_tokens("版本 v1.2.3 和 10:30 的 OK").iter().map(String::as_str).collect();
+        assert_eq!(toks, vec!["v1", "10", "30", "OK"]);
+    }
+
+    #[test]
+    fn import_verified_accepts_matching_sha_and_rejects_mismatch() {
+        let dir = tmp_dir();
+        let svc = LlmService::new(dir.clone());
+        let data = b"tiny fake gguf payload for sha check";
+        let src = dir.join("src-model.bin");
+        std::fs::write(&src, data).unwrap();
+        let sha = sha256_bytes(data);
+        let spec = ModelSpec {
+            id: "tiny-test".to_string(),
+            name: "Tiny".to_string(),
+            params: "0".to_string(),
+            quant: "Q4".to_string(),
+            size: data.len() as u64,
+            sha256: sha.clone(),
+            license: "MIT".to_string(),
+            page: String::new(),
+            url: String::new(),
+            hf_page: String::new(),
+            hf_url: String::new(),
+            recommended: false,
+            max_output: 64,
+        };
+        svc.import_verified(&src, &spec).unwrap();
+        assert!(svc.is_model_verified(&spec));
+        let target = model_path(&dir, &spec.id);
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+        assert_eq!(load_verified(&dir).get("tiny-test").unwrap().sha256, sha);
+
+        // SHA 不匹配：拒绝且不留下目标文件
+        let bad = dir.join("bad-model.bin");
+        std::fs::write(&bad, b"another payload with wrong sha").unwrap();
+        let mut bad_spec = spec.clone();
+        bad_spec.id = "tiny-bad".to_string();
+        bad_spec.size = std::fs::metadata(&bad).unwrap().len();
+        let err = svc.import_verified(&bad, &bad_spec).unwrap_err();
+        assert_eq!(err, "模型文件校验失败");
+        assert!(!model_path(&dir, "tiny-bad").exists());
+        assert!(!svc.is_model_verified(&bad_spec));
+
+        // 源文件已是目标文件（用户直接选中已导入的模型）：原地校验通过
+        svc.import_verified(&target, &spec).unwrap();
+        assert!(svc.is_model_verified(&spec));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
