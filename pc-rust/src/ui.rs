@@ -11,6 +11,7 @@ use crate::runtime::Runtime;
 use crate::store::{HistoryItem, now_ts};
 use crate::theme::{self, Palette};
 use crate::tray::{Pane, SharedUi};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Label, Layout, Margin,
     RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
@@ -387,12 +388,12 @@ fn icon_font(size: f32) -> FontId {
 }
 
 /// 图标 + 文本混排（图标用 icons 字体，文本用界面字体）。
-fn icon_job(icon: &str, text: &str, color: Color32, size: f32) -> egui::LayoutJob {
-    let mut job = egui::LayoutJob::default();
+fn icon_job(icon: &str, text: &str, color: Color32, size: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
     job.append(
         icon,
         0.0,
-        egui::TextFormat {
+        TextFormat {
             font_id: icon_font(size + 1.0),
             color,
             ..Default::default()
@@ -401,7 +402,7 @@ fn icon_job(icon: &str, text: &str, color: Color32, size: f32) -> egui::LayoutJo
     job.append(
         text,
         (size * 0.42).max(4.0),
-        egui::TextFormat {
+        TextFormat {
             font_id: FontId::proportional(size),
             color,
             ..Default::default()
