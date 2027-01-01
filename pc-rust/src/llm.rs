@@ -1169,14 +1169,41 @@ mod tests {
     }
 
     #[test]
+    /// 读满一个 HTTP 请求（头 + Content-Length 指定的请求体），避免服务端未读完就 close 触发 RST。
+    fn read_full_request(s: &mut std::net::TcpStream) {
+        use std::io::Read;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            match s.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let mut need = 0usize;
+                        for line in head.lines() {
+                            if let Some(v) = line.strip_prefix("content-length:") {
+                                need = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if buf.len() >= pos + 4 + need {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
     fn http_chat_parses_json_and_errors() {
         // 正常 200
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            read_full_request(&mut s);
             let body = r#"{"choices":[{"message":{"content":"整理后的文本。"}}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1199,8 +1226,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            read_full_request(&mut s);
             let body = "{}";
             let resp = format!(
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
