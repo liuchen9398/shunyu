@@ -1,4 +1,4 @@
-# 瞬语 iOS App（`ios/Shunyu/`，0.10.2）
+# 瞬语 iOS App（`ios/Shunyu/`，0.10.3）
 
 > 对讲机式语音输入器的 iPhone 端：按住说话 → 松开得到整理好的文字 → 预览确认或直发 → 文字出现在 Windows 当前输入框。
 > 界面按 `design/` 的复古对讲机 × 水晶风格设计稿实现。
@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.10.2（build 10，体验版） |
+| 版本 | 0.10.3（build 11，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -30,12 +30,13 @@ ios/Shunyu/
    ├─ ShunyuApp.swift       入口（在 RootView.swift 内）
    ├─ Shunyu.entitlements   App Group entitlement
    ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill
-   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连；`AudioLevelModel` 独立电平对象、常驻触觉生成器、Toast 序号/时长
+   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连；`AudioLevelModel` 独立电平对象、常驻触觉生成器、Toast 序号/时长、`soundEnabled`/`sound(_:)`
+   ├─ Feedback.swift        音效反馈 `SoundFeedback`（运行时合成 5 组短 WAV：end/preview/sent/error/cancel；`AVAudioPlayer` 预加载，`.ambient` 与系统混音、尊重静音开关）
    ├─ BonjourDiscovery.swift 局域网 mDNS 发现（`_shunyu._tcp.`；仅返回候选地址，身份由已保存 Token 调 `/api/health` 验证）
    ├─ APIClient.swift       URLSession 客户端（health / utterance / sendText / uploadMedia / commit / cancel；带 template 参数）
    ├─ Models.swift          PairConfig、PairURI、TemplateInfo、HistoryItem、OutboxItem、接口模型、错误类型
    ├─ Theme.swift           调色板（Palette）、字体扩展、`Motion` 动效曲线、`PressableButtonStyle`、`BackButton`
-   ├─ HomeView.swift        对讲机主界面（顶栏/格栅/状态行/显示屏/操作区/PTT 区/电平条；自适应缩放与状态转场）
+   ├─ HomeView.swift        对讲机主界面（顶栏/格栅/状态行/显示屏/操作区/PTT 区/电平条；自适应缩放与状态转场；显示屏状态边框脉冲、`SentResultView` 成功勾号/光环）
    ├─ SendView.swift        发送页（文本编辑/粘贴/发送、相册、扫描、识别文字、待发送计数）
    ├─ DocumentScanner.swift 系统文档扫描器（VisionKit VNDocumentCameraViewController）
    ├─ PTTButtonView.swift   PTT 主键（素材图 + 按下态换文案 + 手势）
@@ -56,7 +57,7 @@ ios/Shunyu/
   - **IP 变化 / 换 Wi-Fi 自动重连（0.10.0）**：健康检查传输失败时，通过 Bonjour 浏览 `_shunyu._tcp.`（PC 端 mDNS 广播，TXT 只含 PC 名/版本/协议，不含 Token），解析候选 IPv4 地址与端口后逐个用已保存 Token 请求 `/api/health`（1.5 秒超时）；验证通过即更新配对地址并重连（同时刷新模板/暂停状态/离线队列）；发现节流 15 秒，`NSBonjourServices`（`_shunyu._tcp`）已在 `project.yml` 声明
 - **按住说话**：PTT 按住开始（16kHz/16bit/单声道 WAV），松手上传；最长 60 秒自动停止；过短（<0.35 秒）提示
 - **上滑取消**：按住后上滑超过 70pt 进入取消区（触觉 + 文案/电平变化），松手不发送
-- **录音反馈**：TX 红灯、REC、计时、12 根电平条；开始/取消区/成功/失败触觉（可关）
+- **录音反馈**：TX 红灯、REC、计时、12 根电平条；开始/取消区/成功/失败触觉（可关）；**音效反馈（0.10.3，可关）**：松手结束短促音、识别完成提示音、发送成功上行三音、失败/取消提示音（运行时合成短 WAV，`.ambient` 尊重静音开关）；松手结束加中等触觉
 - **预览确认（默认）**：显示整理结果（可长按选择复制）→【重说】【发送】；发送 = `POST /api/commit`
 - **直发**：首页分段切到“直发”，松手后直接写入电脑（`auto_send=1`）；结果仍显示在屏幕上
 - **整理强度**：轻整理 / 原样直发（`mode=light|raw`）
@@ -67,7 +68,7 @@ ios/Shunyu/
 - **可编辑预览与长语音（0.7.0）**：预览结果显示为可编辑文本框，点`发送`带编辑后文本提交 `/api/commit`（`text` 字段，历史同步为最终文本）；编辑时收起格栅与 PTT 区、发送/重说按钮保持在键盘上方。录音上限按电脑 `/api/health` 的 `long_max_seconds`（长语音最长 300 秒，旧电脑回退 `max_seconds`），超长语音由 PC 自动分段识别合并成一条成稿；`audio_too_large` 提示为 5 分钟
 - **录音动效（0.7.1）**：录音时显示屏的电平竖线随音量与行波相位起伏流动（`TimelineView` + `Canvas`，60 fps）；上方喇叭格栅的孔洞透出琥珀背光，随音量与错相闪烁的暖光/光晕亮灭（30 fps 分档绘制）；取消区或停止时恢复静态；两个动效均遵循「减弱动态效果」；`AppModel` 电平改为快起慢落平滑
 - **历史**：最近 20 条（文本/时间/是否已发送/模式），点按文本复制，可清空，可在记录页关闭保留（页面标题“记录”，空状态“暂无记录”，长文本 6 行截断）；**单条删除（0.10.2）**：卡片右下角红色垃圾桶按钮（44pt 命中）或长按卡片菜单 `删除`，删除后 toast `已删除`（仅删手机本地历史，不影响电脑端）
-- **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、触觉反馈、保留历史记录、版本/型号
+- **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、触觉反馈、音效反馈（0.10.3，开启时播放试听音）、保留历史记录、版本/型号
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
 - **界面交互（M2）**：
   - 首页只保留 PTT 两侧的「记录 / 设置」两个侧键（已移除顶栏重复的设置圆钮）
@@ -82,6 +83,11 @@ ios/Shunyu/
   - 发送页：OCR `isRecognizing`（按钮禁用、`识别中…`）、`ScrollView` 避免键盘溢出、空草稿占位 `输入要发送的文字`；配对页：从系统设置返回刷新相机权限、扫码框扫描线动画、手动区 chevron 旋转与展开过渡
   - 减弱动态效果：Grille/LevelBars 停动画、页面转场改纯淡入淡出、扫描线关闭
   - 记录单条删除（0.10.2）：卡片拆分“文本区点按复制 + 右下角删除按钮”，并支持长按菜单 `删除`；`AppModel.deleteHistory(id:)` 以 `Motion.state` 从本地历史移除并持久化，toast `已删除`
+- **音效与视觉反馈（0.10.3）**：
+  - 音效（`Feedback.swift`）：`SoundFeedback` 运行时合成 `end`/`preview`/`sent`/`error`/`cancel` 五组短 WAV（44.1kHz/16bit，正弦 + 二次谐波 + 起音/指数衰减），无素材文件；播放前切 `AVAudioSession` 到 `.ambient` + `.mixWithOthers`（静音时无声，由触觉与动效补充）；`AppModel.soundEnabled`（默认开，`UserDefaults` `soundEnabled`）控制。
+  - 触发：松手结束录音 `end` + 中等触觉；录音太短 `cancel` + warning；上滑取消 `cancel` + light；识别完成进预览 `preview`；直发成功/提交成功/文本/图片/扫描/队列补发/配对成功 `sent`；粘贴失败/发送失败/上传失败/OCR 无文本/各类错误 `error`；OCR 成功 `preview`；网络排队 `cancel`。
+  - 视觉：`DisplayCardView` 状态变化边框脉冲（preview 琥珀 / sent 绿 / error 红，0.7 秒淡出，减弱动态效果时关闭）；`.sent` 使用 `SentResultView`（勾号 spring 弹入 + 绿色光环扩散，减弱动态效果时直接显示静态结果）。
+  - 设置：体验区 `触觉反馈` 后新增 `音效反馈`（`开启/关闭`）；版本行 `0.10.3 · 体验版`。通知类开关只做在 PC 设置页（手机端不新增通知开关）。
 
 ## 构建与安装（无 Mac）
 
@@ -107,4 +113,4 @@ ios/Shunyu/
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“记录”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
 - 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0、0.10.1 打磨）
-- 当前未签名 IPA：0.10.2 build 10，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,589,897 字节，SHA-256 `9059B8209A8CF2C10EE83614D580CC0B7CDEA9B096AC3687D4DFBB0092E3C425`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
+- 当前未签名 IPA：0.10.3 build 11，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,600,792 字节，SHA-256 `53EFB4385FB54E52CCC5FAC9A8EB7673F86730B5AF4709E9EDD7D7D7CFB194CB`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
