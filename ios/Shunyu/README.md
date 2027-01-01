@@ -1,4 +1,4 @@
-# 瞬语 iOS App（`ios/Shunyu/`，0.10.3）
+# 瞬语 iOS App（`ios/Shunyu/`，0.10.4）
 
 > 对讲机式语音输入器的 iPhone 端：按住说话 → 松开得到整理好的文字 → 预览确认或直发 → 文字出现在 Windows 当前输入框。
 > 界面按 `design/` 的复古对讲机 × 水晶风格设计稿实现。
@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.10.3（build 11，体验版） |
+| 版本 | 0.10.4（build 12，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -29,7 +29,7 @@ ios/Shunyu/
 └─ Shunyu/
    ├─ ShunyuApp.swift       入口（在 RootView.swift 内）
    ├─ Shunyu.entitlements   App Group entitlement
-   ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill
+   ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill；设置页显示时跟随系统外观（其余页面强制暗色）
    ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连；`AudioLevelModel` 独立电平对象、常驻触觉生成器、Toast 序号/时长、`soundEnabled`/`sound(_:)`
    ├─ Feedback.swift        音效反馈 `SoundFeedback`（运行时合成 5 组短 WAV：end/preview/sent/error/cancel；`AVAudioPlayer` 预加载，`.ambient` 与系统混音、尊重静音开关）
    ├─ BonjourDiscovery.swift 局域网 mDNS 发现（`_shunyu._tcp.`；仅返回候选地址，身份由已保存 Token 调 `/api/health` 验证）
@@ -42,7 +42,7 @@ ios/Shunyu/
    ├─ PTTButtonView.swift   PTT 主键（素材图 + 按下态换文案 + 手势）
    ├─ PairingView.swift     扫码配对页 + 手动输入回退 + GlassField
    ├─ QRScannerView.swift   AVFoundation 二维码扫描（UIViewControllerRepresentable）
-   ├─ SettingsView.swift    设置页（含场景模板选择）
+   ├─ SettingsView.swift    设置页（原生 iOS 分组表单 NavigationStack + Form，系统语义色/字体，白底/暗色随系统；发送模式/整理强度/场景模板用原生 Picker 子页，体验开关用原生 Toggle）
    ├─ HistoryView.swift     记录页（标题“记录”，长文本 6 行截断，卡片删除按钮 + 长按菜单单条删除）
    └─ Assets.xcassets/      AppIcon / bg-metal / ptt-idle / ptt-pressed
 ```
@@ -68,7 +68,11 @@ ios/Shunyu/
 - **可编辑预览与长语音（0.7.0）**：预览结果显示为可编辑文本框，点`发送`带编辑后文本提交 `/api/commit`（`text` 字段，历史同步为最终文本）；编辑时收起格栅与 PTT 区、发送/重说按钮保持在键盘上方。录音上限按电脑 `/api/health` 的 `long_max_seconds`（长语音最长 300 秒，旧电脑回退 `max_seconds`），超长语音由 PC 自动分段识别合并成一条成稿；`audio_too_large` 提示为 5 分钟
 - **录音动效（0.7.1）**：录音时显示屏的电平竖线随音量与行波相位起伏流动（`TimelineView` + `Canvas`，60 fps）；上方喇叭格栅的孔洞透出琥珀背光，随音量与错相闪烁的暖光/光晕亮灭（30 fps 分档绘制）；取消区或停止时恢复静态；两个动效均遵循「减弱动态效果」；`AppModel` 电平改为快起慢落平滑
 - **历史**：最近 20 条（文本/时间/是否已发送/模式），点按文本复制，可清空，可在记录页关闭保留（页面标题“记录”，空状态“暂无记录”，长文本 6 行截断）；**单条删除（0.10.2）**：卡片右下角红色垃圾桶按钮（44pt 命中）或长按卡片菜单 `删除`，删除后 toast `已删除`（仅删手机本地历史，不影响电脑端）
-- **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、触觉反馈、音效反馈（0.10.3，开启时播放试听音）、保留历史记录、版本/型号
+- **设置**（0.10.4 原生系统分组表单样式，浅色/暗色随系统）：
+  - 已连接电脑：设备信息 + 在线状态点、`重新扫码配对`、`移除配对`（红色 + 确认弹窗）
+  - 输入：`发送模式`、`整理强度`、`场景模板`（原生 Picker 子页选择，模板为空时点击提示）、`语言`、`语音口令`（说明弹窗）
+  - 体验：`保持屏幕常亮`、`触觉反馈`、`音效反馈`（原生 Toggle，默认绿色；音效开启时播放试听）、`保留历史记录`（进入记录页）
+  - 关于：版本（`0.10.4 · 体验版`）、型号；footer 灰字 `语音识别在局域网完成`；左上角系统返回按钮 `返回`、导航标题 `设置`
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
 - **界面交互（M2）**：
   - 首页只保留 PTT 两侧的「记录 / 设置」两个侧键（已移除顶栏重复的设置圆钮）
@@ -88,6 +92,12 @@ ios/Shunyu/
   - 触发：松手结束录音 `end` + 中等触觉；录音太短 `cancel` + warning；上滑取消 `cancel` + light；识别完成进预览 `preview`；直发成功/提交成功/文本/图片/扫描/队列补发/配对成功 `sent`；粘贴失败/发送失败/上传失败/OCR 无文本/各类错误 `error`；OCR 成功 `preview`；网络排队 `cancel`。
   - 视觉：`DisplayCardView` 状态变化边框脉冲（preview 琥珀 / sent 绿 / error 红，0.7 秒淡出，减弱动态效果时关闭）；`.sent` 使用 `SentResultView`（勾号 spring 弹入 + 绿色光环扩散，减弱动态效果时直接显示静态结果）。
   - 设置：体验区 `触觉反馈` 后新增 `音效反馈`（`开启/关闭`）；版本行 `0.10.3 · 体验版`。通知类开关只做在 PC 设置页（手机端不新增通知开关）。
+- **设置页原生样式（0.10.4，build 12）**：
+  - `SettingsView` 重写为 `NavigationStack` + `Form`（系统 inset grouped 分组表单），使用系统语义色（`.primary`/`.secondary`/`Color(.systemGroupedBackground)`/`Color(.tertiaryLabel)`）与系统字体，不再使用 `Palette`/`GlassCard`/`BackButton`/复古头部（`SETTINGS` 副标题）与 `SHUNYU · 2026` 页脚。
+  - 导航栏标题 `设置`（inline），左上角系统 toolbar 返回按钮 `返回`；Section 保留 `已连接电脑`、`输入`、`体验`、`关于`。
+  - `发送模式`/`整理强度`/`场景模板` 改为原生 `Picker` + `.navigationLink` 子页（选择后自动返回；保留原触觉反馈；模板列表为空时点击行仍 toast 提示）；`语言`/`版本`/`型号` 用 `LabeledContent`；`保持屏幕常亮`/`触觉反馈`/`音效反馈` 改为原生 `Toggle`（系统默认绿色开关；音效开启经 `toggleSound()` 试听）；`保留历史记录` 点击进入记录页；`重新扫码配对` 蓝色文字按钮、`移除配对` 红色 destructive 按钮（原 alert 保留）。
+  - `RootView`：设置页不再套 `MetalBackground`，保留原滑入转场；`.preferredColorScheme` 动态化——仅当设置页显示且其上没有记录/重扫配对/发送页时传 `nil`（跟随系统浅色/暗色，系统浅色为白底/浅灰卡片，暗色为黑底/深灰卡片），其它页面仍强制 `.dark`（复古页面状态栏/键盘保持暗色）。
+  - 验证：云构建 run `53121400644` 成功；IPA 2,587,814 字节、SHA-256 `283512ED0BD8A7358E46038D603D7DA5FD7B66FE785F1D4797EE0BFBFEE371A1`，Info.plist `0.10.4/12`；浅色/暗色实际渲染与子页交互待真机确认。
 
 ## 构建与安装（无 Mac）
 
@@ -113,4 +123,4 @@ ios/Shunyu/
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“记录”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
 - 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0、0.10.1 打磨）
-- 当前未签名 IPA：0.10.3 build 11，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,600,792 字节，SHA-256 `53EFB4385FB54E52CCC5FAC9A8EB7673F86730B5AF4709E9EDD7D7D7CFB194CB`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
+- 当前未签名 IPA：0.10.4 build 12，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,587,814 字节，SHA-256 `283512ED0BD8A7358E46038D603D7DA5FD7B66FE785F1D4797EE0BFBFEE371A1`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
