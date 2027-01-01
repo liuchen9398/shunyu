@@ -647,7 +647,14 @@ impl OnlineService {
         }
         let chat = match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
             Ok(Ok(c)) => c,
-            Ok(Err(f)) => return Err(self.fail(&model_name, f.reason, started, f.detail)),
+            Ok(Err(f)) => {
+                // 某些自定义服务会在错误响应里回显 Key，写入日志前脱敏
+                let detail = match key_trimmed {
+                    Some(k) if !k.is_empty() => f.detail.replace(k, "***"),
+                    _ => f.detail,
+                };
+                return Err(self.fail(&model_name, f.reason, started, detail));
+            }
             Err(_) => {
                 return Err(self.fail(
                     &model_name,
