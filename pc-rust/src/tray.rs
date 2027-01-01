@@ -210,15 +210,15 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
     let sep1 = PredefinedMenuItem::separator();
     let pause_item = CheckMenuItem::with_id("pause", "暂停接收（Ctrl+Alt+Space）", true, runtime.paused(), None);
     let sep2 = PredefinedMenuItem::separator();
-    let history_item = MenuItem::with_id("history", "最近历史", true, None);
-    let pair_item = MenuItem::with_id("pair", "配对新设备…", true, None);
-    let dict_item = MenuItem::with_id("dict", "词典与热词…", true, None);
-    let settings_item = MenuItem::with_id("settings", "设置…", true, None);
+    let history_item = MenuItem::with_id("history", "记录", true, None);
+    let pair_item = MenuItem::with_id("pair", "配对新设备", true, None);
+    let dict_item = MenuItem::with_id("dict", "词典与热词", true, None);
+    let settings_item = MenuItem::with_id("settings", "设置", true, None);
     let sep3 = PredefinedMenuItem::separator();
-    let diag_item = MenuItem::with_id("diag", "导出诊断日志…", true, None);
+    let diag_item = MenuItem::with_id("diag", "导出诊断日志", true, None);
     let logs_item = MenuItem::with_id("logs", "打开日志目录", true, None);
     let sep4 = PredefinedMenuItem::separator();
-    let autostart_item = CheckMenuItem::with_id("autostart", "开机自启", true, autostart::is_enabled(), None);
+    let autostart_item = CheckMenuItem::with_id("autostart", "开机自动启动", true, autostart::is_enabled(), None);
     let quit_item = MenuItem::with_id("quit", "退出", true, None);
     let items_ok = menu
         .append(&show_item)
@@ -360,7 +360,7 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
             let seen = *shared.seen_ts.lock().unwrap();
             runtime.history_list().iter().filter(|h| h.ts > seen).count()
         };
-        let label = if unseen > 0 { format!("最近历史（{unseen} 条新）") } else { "最近历史".to_string() };
+        let label = if unseen > 0 { format!("记录（{unseen} 条新）") } else { "记录".to_string() };
         if label != last_history_label {
             history_item.set_text(&label);
             last_history_label = label;

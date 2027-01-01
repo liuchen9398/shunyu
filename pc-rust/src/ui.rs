@@ -36,6 +36,45 @@ enum Confirm {
     ClearInbox,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Intelligence,
+    Service,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordFilter {
+    All,
+    Voice,
+    Text,
+    Image,
+    Pdf,
+}
+
+impl RecordFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Voice => "语音",
+            Self::Text => "文本",
+            Self::Image => "图片",
+            Self::Pdf => "PDF",
+        }
+    }
+
+    fn matches(self, row: &RecordRow) -> bool {
+        match (self, row) {
+            (Self::All, _) => true,
+            (Self::Voice, RecordRow::History(h)) => !h.id.starts_with("t_"),
+            (Self::Text, RecordRow::History(h)) => h.id.starts_with("t_"),
+            (Self::Image, RecordRow::Media(m)) => m.kind == "image",
+            (Self::Pdf, RecordRow::Media(m)) => m.kind != "image",
+            _ => false,
+        }
+    }
+}
+
 enum RecordRow {
     History(HistoryItem),
     Media(InboxItem),
@@ -146,6 +185,38 @@ impl SettingsForm {
             online_daily_limit: cfg.online_daily_limit.to_string(),
             online_key_input: String::new(),
         }
+    }
+
+    fn current_host(&self) -> &str {
+        self.hosts
+            .get(self.host_idx)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("0.0.0.0")
+    }
+
+    /// 表单是否有未保存改动（用于“有未保存更改”提示）。
+    fn differs_from(&self, other: &SettingsForm) -> bool {
+        self.current_host() != other.current_host()
+            || self.port.trim() != other.port.trim()
+            || self.paste_method != other.paste_method
+            || self.restore_clipboard != other.restore_clipboard
+            || self.smart_restore != other.smart_restore
+            || self.restore_delay.trim() != other.restore_delay.trim()
+            || self.default_mode != other.default_mode
+            || self.keep_history != other.keep_history
+            || self.num_threads.trim() != other.num_threads.trim()
+            || self.warmup != other.warmup
+            || self.hotkey_enabled != other.hotkey_enabled
+            || self.autostart != other.autostart
+            || self.llm_enabled != other.llm_enabled
+            || self.llm_model.trim() != other.llm_model.trim()
+            || self.llm_threads.trim() != other.llm_threads.trim()
+            || self.online_enabled != other.online_enabled
+            || self.online_provider != other.online_provider
+            || self.online_base_url.trim() != other.online_base_url.trim()
+            || self.online_model.trim() != other.online_model.trim()
+            || self.online_daily_limit.trim() != other.online_daily_limit.trim()
+            || !self.online_key_input.is_empty()
     }
 
     fn build(&self, base: &Config) -> Result<Config, String> {
@@ -366,14 +437,8 @@ fn danger_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
 }
 
 fn toggle_row(ui: &mut Ui, pal: &Palette, label: &str, value: &mut bool) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        if ui.checkbox(value, "").changed() {
-            changed = true;
-        }
-        ui.label(RichText::new(label).color(pal.text).size(14.0));
-    });
-    changed
+    ui.checkbox(value, RichText::new(label).color(pal.text).size(14.0))
+        .changed()
 }
 
 // ---------------------------------------------------------------- 应用
@@ -407,8 +472,14 @@ pub struct ShunyuApp {
     dict_msg: Option<(String, bool)>,
     // 设置
     settings: SettingsForm,
+    settings_baseline: SettingsForm,
     settings_loaded: bool,
     settings_msg: Option<(String, bool)>,
+    settings_tab: SettingsTab,
+    // 记录筛选
+    history_filter: RecordFilter,
+    history_query: String,
+    history_limit: usize,
     // 后台任务
     bg_tx: Sender<BgMsg>,
     bg_rx: Receiver<BgMsg>,
@@ -468,6 +539,7 @@ impl ShunyuApp {
         }
         let cfg = rt.config();
         let settings = SettingsForm::placeholder(&cfg);
+        let settings_baseline = settings.clone();
         Self {
             rt,
             shared,
@@ -494,8 +566,13 @@ impl ShunyuApp {
             dict_selected: None,
             dict_msg: None,
             settings,
+            settings_baseline,
             settings_loaded: false,
             settings_msg: None,
+            settings_tab: SettingsTab::General,
+            history_filter: RecordFilter::All,
+            history_query: String::new(),
+            history_limit: 40,
             bg_tx,
             bg_rx,
             fw_exists: None,
@@ -523,6 +600,7 @@ impl ShunyuApp {
             if let Ok(cfg) = Ok::<_, ()>(self.rt.config()) {
                 if !self.settings_loaded {
                     self.settings = SettingsForm::load(&cfg);
+                    self.settings_baseline = self.settings.clone();
                     self.settings_loaded = true;
                 }
             }
@@ -653,13 +731,17 @@ impl ShunyuApp {
         let old_warmup = base.warmup;
         let want_autostart = self.settings.autostart;
         let key_input = self.settings.online_key_input.trim().to_string();
-        let cfg = match self.settings.build(&base) {
+        let mut cfg = match self.settings.build(&base) {
             Err(e) => {
                 self.settings_msg = Some((e.to_string(), false));
                 return;
             }
             Ok(c) => c,
         };
+        // 设置页未改动「保留历史」时，以记录页等其它入口的最新值为准，避免旧表单覆盖。
+        if self.settings.keep_history == self.settings_baseline.keep_history {
+            cfg.keep_history = base.keep_history;
+        }
         if !key_input.is_empty() {
             if let Err(e) = online::save_api_key(&key_input) {
                 self.settings_msg = Some((format!("保存 Key 失败：{e}"), false));
@@ -670,6 +752,8 @@ impl ShunyuApp {
         match self.rt.apply_config(cfg.clone()) {
             Err(e) => self.settings_msg = Some((format!("保存失败：{e}"), false)),
             Ok(_) => {
+                self.settings.keep_history = cfg.keep_history;
+                self.settings_baseline = self.settings.clone();
                 autostart::set_enabled(want_autostart);
                 let mut notes: Vec<&str> = Vec::new();
                 if cfg.host != old_host || cfg.port != old_port {
@@ -925,10 +1009,31 @@ impl ShunyuApp {
             Ok(st) if st.error.is_some() => st.error.clone().unwrap_or_default(),
             _ => "正在启动 HTTP 服务…".to_string(),
         };
+        let cfg = self.rt.config();
+        let (llm_on, online_on) = (cfg.llm_enabled, cfg.online_enabled);
+        let arrange_title = if online_on {
+            "在线整理"
+        } else if llm_on {
+            "本地润色"
+        } else {
+            "规则整理"
+        };
+        let arrange_detail = format!(
+            "本地润色{} · 在线整理{}",
+            if llm_on { "开启" } else { "关闭" },
+            if online_on { "开启" } else { "关闭" }
+        );
+        let arrange_color = if online_on {
+            pal.accent
+        } else if llm_on {
+            pal.green
+        } else {
+            pal.muted
+        };
         ui.columns(3, |cols| {
-            stat_card(&mut cols[0], &pal, "服务状态", status_text.as_str(), &server_detail, status_color);
+            stat_card(&mut cols[0], &pal, "连接状态", status_text.as_str(), &server_detail, status_color);
             stat_card(&mut cols[1], &pal, "语音模型", model_title, &model_detail, model_color);
-            stat_card(&mut cols[2], &pal, "客户端", VERSION, "", pal.accent);
+            stat_card(&mut cols[2], &pal, "智能整理", arrange_title, &arrange_detail, arrange_color);
         });
         ui.add_space(10.0);
         card(ui, &pal, |ui, pal| {
@@ -938,20 +1043,14 @@ impl ShunyuApp {
                 if primary_button(ui, pal, pause_label).clicked() {
                     self.rt.toggle_paused();
                 }
-                if secondary_button(ui, pal, "配对新设备…").clicked() {
+                if secondary_button(ui, pal, "配对新设备").clicked() {
                     self.set_pane(Pane::Pairing);
                 }
-                if secondary_button(ui, pal, "词典与热词…").clicked() {
+                if secondary_button(ui, pal, "词典与热词").clicked() {
                     self.set_pane(Pane::Dictionary);
                 }
                 if secondary_button(ui, pal, "记录").clicked() {
                     self.set_pane(Pane::History);
-                }
-                if secondary_button(ui, pal, "导出诊断日志…").clicked() {
-                    self.export_diag();
-                }
-                if secondary_button(ui, pal, "打开日志目录").clicked() {
-                    self.open_logs();
                 }
             });
         });
@@ -962,17 +1061,19 @@ impl ShunyuApp {
             if rows.is_empty() {
                 ui.label(RichText::new("暂无记录").color(pal.muted).size(13.5));
             } else {
-                for row in rows.iter().take(5) {
+                let shown = rows.len().min(5);
+                for (i, row) in rows.iter().take(5).enumerate() {
+                    let more = i + 1 < shown;
                     match row {
-                        RecordRow::History(it) => self.history_row(ui, pal, it, true),
-                        RecordRow::Media(m) => self.inbox_row(ui, pal, m, true),
+                        RecordRow::History(it) => self.history_row(ui, pal, it, true, more),
+                        RecordRow::Media(m) => self.inbox_row(ui, pal, m, true, more),
                     }
                 }
             }
         });
     }
 
-    fn history_row(&mut self, ui: &mut Ui, pal: &Palette, it: &HistoryItem, compact: bool) {
+    fn history_row(&mut self, ui: &mut Ui, pal: &Palette, it: &HistoryItem, compact: bool, separator: bool) {
         ui.horizontal(|ui| {
             pill(ui, if it.sent { "已发送" } else { "预览" }, if it.sent { pal.green } else { pal.amber });
             pill(ui, if it.id.starts_with("t_") { "文本" } else { "语音" }, pal.muted);
@@ -988,18 +1089,21 @@ impl ShunyuApp {
                 }
             });
         });
-        let shown = if it.text.chars().count() > if compact { 120 } else { 600 } {
-            let s: String = it.text.chars().take(if compact { 120 } else { 600 }).collect();
+        let max_chars = if compact { 100 } else { 200 };
+        let shown = if it.text.chars().count() > max_chars {
+            let s: String = it.text.chars().take(max_chars).collect();
             format!("{s}…")
         } else {
             it.text.clone()
         };
         ui.add(Label::new(RichText::new(shown.replace('\n', " ⏎ ")).color(pal.text).size(14.0)).wrap());
         ui.add_space(4.0);
-        ui.separator();
+        if separator {
+            ui.separator();
+        }
     }
 
-    fn inbox_row(&mut self, ui: &mut Ui, pal: &Palette, it: &InboxItem, compact: bool) {
+    fn inbox_row(&mut self, ui: &mut Ui, pal: &Palette, it: &InboxItem, compact: bool, separator: bool) {
         ui.horizontal(|ui| {
             pill(ui, if it.kind == "image" { "图片" } else { "PDF" }, pal.accent);
             if it.pasted {
@@ -1026,7 +1130,9 @@ impl ShunyuApp {
         };
         ui.add(Label::new(RichText::new(shown).color(pal.text).size(14.0)).wrap());
         ui.add_space(4.0);
-        ui.separator();
+        if separator {
+            ui.separator();
+        }
     }
 
     // ------------------------------------------------------------ 页面：配对
@@ -1091,7 +1197,7 @@ impl ShunyuApp {
                         });
                         ui.add_space(8.0);
                         if let Some((_, tex)) = &self.qr_cache {
-                            ui.horizontal(|ui| {
+                            ui.vertical_centered(|ui| {
                                 Frame::new()
                                     .fill(Color32::from_rgb(251, 247, 234))
                                     .corner_radius(CornerRadius::same(8))
@@ -1255,7 +1361,10 @@ impl ShunyuApp {
                     if primary_button(ui, pal, "保存并生效").clicked() {
                         self.dict_save();
                     }
-                    if danger_button(ui, pal, "删除选中").clicked() {
+                    let del = ui
+                        .add_enabled_ui(self.dict_selected.is_some(), |ui| danger_button(ui, pal, "删除选中"))
+                        .inner;
+                    if del.clicked() {
                         self.dict_delete();
                     }
                     if secondary_button(ui, pal, "重新读取文件").clicked() {
@@ -1284,14 +1393,9 @@ impl ShunyuApp {
                 let mut keep = self.rt.config().keep_history;
                 let mut changed = false;
                 ui.horizontal(|ui| {
-                    let mut v = keep;
-                    if ui.checkbox(&mut v, "").changed() {
-                        keep = v;
+                    if toggle_row(ui, pal, "保留历史记录", &mut keep) {
                         changed = true;
                     }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("保留历史记录").color(pal.text).size(14.0));
-                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, pal, "打开收件箱文件夹").clicked() {
                             let dir = self.rt.inbox_dir();
@@ -1310,34 +1414,106 @@ impl ShunyuApp {
                 }
             });
             ui.add_space(10.0);
-            let rows = merged_records(&self.rt);
-            let history_count = rows.iter().filter(|r| matches!(r, RecordRow::History(_))).count();
-            let media_count = rows.iter().filter(|r| matches!(r, RecordRow::Media(_))).count();
+            // 类型筛选 + 搜索
+            let mut filter = self.history_filter;
+            let mut query = std::mem::take(&mut self.history_query);
+            let mut filter_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                for f in [
+                    RecordFilter::All,
+                    RecordFilter::Voice,
+                    RecordFilter::Text,
+                    RecordFilter::Image,
+                    RecordFilter::Pdf,
+                ] {
+                    if ui.selectable_label(filter == f, f.label()).clicked() && filter != f {
+                        filter = f;
+                        filter_changed = true;
+                    }
+                }
+                if ui
+                    .add(TextEdit::singleline(&mut query).hint_text("搜索记录").desired_width(180.0))
+                    .changed()
+                {
+                    filter_changed = true;
+                }
+            });
+            self.history_filter = filter;
+            self.history_query = query;
+            if filter_changed {
+                self.history_limit = 40;
+            }
+            ui.add_space(8.0);
+            let all = merged_records(&self.rt);
+            let all_empty = all.is_empty();
+            let history_count = all.iter().filter(|r| matches!(r, RecordRow::History(_))).count();
+            let media_count = all.iter().filter(|r| matches!(r, RecordRow::Media(_))).count();
+            let query_lower = self.history_query.trim().to_lowercase();
+            let rows: Vec<RecordRow> = all
+                .into_iter()
+                .filter(|r| filter.matches(r))
+                .filter(|r| {
+                    if query_lower.is_empty() {
+                        return true;
+                    }
+                    match r {
+                        RecordRow::History(h) => h.text.to_lowercase().contains(&query_lower),
+                        RecordRow::Media(m) => m.name.to_lowercase().contains(&query_lower),
+                    }
+                })
+                .collect();
             if rows.is_empty() {
                 card(ui, &pal, |ui, pal| {
+                    if history_count > 0 || media_count > 0 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
+                                self.confirm = Some(Confirm::ClearInbox);
+                            }
+                            if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
+                                self.confirm = Some(Confirm::ClearHistory);
+                            }
+                        });
+                    }
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("暂无记录").color(pal.muted).size(14.0));
+                        ui.label(
+                            RichText::new(if all_empty { "暂无记录" } else { "没有匹配的记录" })
+                                .color(pal.muted)
+                                .size(14.0),
+                        );
                     });
                     ui.add_space(18.0);
                 });
             } else {
+                let limit = self.history_limit.max(1);
+                let shown = rows.len().min(limit);
                 card(ui, &pal, |ui, pal| {
-                    for row in &rows {
+                    ui.horizontal(|ui| {
+                        section_label(ui, pal, "记录");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
+                                self.confirm = Some(Confirm::ClearInbox);
+                            }
+                            if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
+                                self.confirm = Some(Confirm::ClearHistory);
+                            }
+                        });
+                    });
+                    for (i, row) in rows.iter().take(shown).enumerate() {
+                        let more = i + 1 < shown;
                         match row {
-                            RecordRow::History(it) => self.history_row(ui, pal, it, false),
-                            RecordRow::Media(m) => self.inbox_row(ui, pal, m, false),
+                            RecordRow::History(it) => self.history_row(ui, pal, it, false, more),
+                            RecordRow::Media(m) => self.inbox_row(ui, pal, m, false, more),
                         }
                     }
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
-                            self.confirm = Some(Confirm::ClearHistory);
-                        }
-                        if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
-                            self.confirm = Some(Confirm::ClearInbox);
-                        }
-                    });
+                    if rows.len() > shown {
+                        ui.add_space(6.0);
+                        ui.vertical_centered(|ui| {
+                            if secondary_button(ui, pal, &format!("显示更多（剩余 {} 条）", rows.len() - shown)).clicked() {
+                                self.history_limit = shown + 40;
+                            }
+                        });
+                    }
                 });
             }
         });
@@ -1350,9 +1526,52 @@ impl ShunyuApp {
         heading(ui, &pal, "设置");
         if !self.settings_loaded {
             self.settings = SettingsForm::load(&self.rt.config());
+            self.settings_baseline = self.settings.clone();
             self.settings_loaded = true;
         }
+        // 顶部固定栏：分类 Tab + 始终可见的保存/重载
+        let mut save_clicked = false;
+        let mut reload_clicked = false;
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (SettingsTab::General, "常规"),
+                (SettingsTab::Intelligence, "智能整理"),
+                (SettingsTab::Service, "服务与关于"),
+            ] {
+                if ui.selectable_label(self.settings_tab == tab, label).clicked() {
+                    self.settings_tab = tab;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(ui, &pal, "保存设置").clicked() {
+                    save_clicked = true;
+                }
+                if secondary_button(ui, &pal, "重新载入当前设置").clicked() {
+                    reload_clicked = true;
+                }
+                if self.settings.differs_from(&self.settings_baseline) {
+                    ui.label(RichText::new("有未保存更改").color(pal.amber).size(12.5));
+                }
+            });
+        });
+        if let Some((msg, ok)) = &self.settings_msg {
+            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new(msg).color(if *ok { pal.green } else { pal.amber }).size(13.0)).wrap());
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+        if save_clicked {
+            self.settings_save();
+        }
+        if reload_clicked {
+            self.settings = SettingsForm::load(&self.rt.config());
+            self.settings_baseline = self.settings.clone();
+            self.settings_msg = Some(("已重新载入当前设置".to_string(), true));
+        }
+        let tab_now = self.settings_tab;
         ScrollArea::vertical().show(ui, |ui| {
+            if tab_now == SettingsTab::Service {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "服务");
                 ui.horizontal(|ui| {
@@ -1370,11 +1589,12 @@ impl ShunyuApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("端口").color(pal.muted).size(13.5)));
-                    ui.add(TextEdit::singleline(&mut self.settings.port).desired_width(90.0));
-                    ui.label(RichText::new("1–65535，默认 17890").color(pal.muted).size(12.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.port).desired_width(90.0).hint_text("17890"));
                 });
             });
+            }
             ui.add_space(10.0);
+            if tab_now == SettingsTab::General {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "粘贴");
                 ui.horizontal(|ui| {
@@ -1401,13 +1621,14 @@ impl ShunyuApp {
                 ui.horizontal(|ui| {
                     toggle_row(ui, pal, "粘贴后恢复原剪贴板", &mut self.settings.restore_clipboard);
                     ui.add_space(14.0);
-                    ui.label(RichText::new("恢复延迟").color(pal.muted).size(13.0));
-                    ui.add(TextEdit::singleline(&mut self.settings.restore_delay).desired_width(64.0));
-                    ui.label(RichText::new("毫秒（0–5000）").color(pal.muted).size(12.0));
+                    ui.label(RichText::new("恢复延迟（毫秒）").color(pal.muted).size(13.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.restore_delay).desired_width(64.0).hint_text("200"));
                 });
                 toggle_row(ui, pal, "智能恢复", &mut self.settings.smart_restore);
             });
+            }
             ui.add_space(10.0);
+            if tab_now == SettingsTab::General {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "整理与历史");
                 ui.horizontal(|ui| {
@@ -1427,8 +1648,7 @@ impl ShunyuApp {
                     toggle_row(ui, pal, "保留最近 20 条历史", &mut self.settings.keep_history);
                     ui.add_space(14.0);
                     ui.label(RichText::new("识别线程数").color(pal.muted).size(13.0));
-                    ui.add(TextEdit::singleline(&mut self.settings.num_threads).desired_width(52.0));
-                    ui.label(RichText::new("（1–16）").color(pal.muted).size(12.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.num_threads).desired_width(52.0).hint_text("4"));
                     ui.add_space(10.0);
                     toggle_row(ui, pal, "启动时预热模型", &mut self.settings.warmup);
                 });
@@ -1441,12 +1661,14 @@ impl ShunyuApp {
                         self.rt.reload_rules();
                         self.notify(format!("规则已重新加载（{n} 项）"));
                     }
-                    if secondary_button(ui, pal, "词典与热词…").clicked() {
+                    if secondary_button(ui, pal, "词典与热词").clicked() {
                         self.set_pane(Pane::Dictionary);
                     }
                 });
             });
+            }
             ui.add_space(10.0);
+            if tab_now == SettingsTab::Intelligence {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "智能润色");
                 toggle_row(ui, pal, "启用本地模型润色", &mut self.settings.llm_enabled);
@@ -1518,11 +1740,12 @@ impl ShunyuApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("润色线程数").color(pal.muted).size(13.5)));
-                    ui.add(TextEdit::singleline(&mut self.settings.llm_threads).desired_width(52.0));
-                    ui.label(RichText::new("（1–16）").color(pal.muted).size(12.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.llm_threads).desired_width(52.0).hint_text("4"));
                 });
             });
+            }
             ui.add_space(10.0);
+            if tab_now == SettingsTab::Intelligence {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "在线整理");
                 toggle_row(ui, pal, "启用在线整理", &mut self.settings.online_enabled);
@@ -1610,8 +1833,7 @@ impl ShunyuApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("每日上限").color(pal.muted).size(13.5)));
-                    ui.add(TextEdit::singleline(&mut self.settings.online_daily_limit).desired_width(56.0));
-                    ui.label(RichText::new("（1–10000）").color(pal.muted).size(12.0));
+                    ui.add(TextEdit::singleline(&mut self.settings.online_daily_limit).desired_width(56.0).hint_text("100"));
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("今日调用").color(pal.muted).size(13.5)));
@@ -1627,7 +1849,9 @@ impl ShunyuApp {
                     ui.label(RichText::new(text).color(pal.text).size(13.5));
                 });
             });
+            }
             ui.add_space(10.0);
+            if tab_now == SettingsTab::General {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "启动与网络");
                 toggle_row(ui, pal, "开机自动启动", &mut self.settings.autostart);
@@ -1635,39 +1859,34 @@ impl ShunyuApp {
                 ui.add_space(4.0);
                 self.firewall_widget(ui, pal, self.rt.config().port);
             });
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                if primary_button(ui, &pal, "保存设置").clicked() {
-                    self.settings_save();
-                }
-                if secondary_button(ui, &pal, "重新载入当前设置").clicked() {
-                    self.settings = SettingsForm::load(&self.rt.config());
-                    self.settings_msg = Some(("已重新载入当前设置".to_string(), true));
-                }
-                if secondary_button(ui, &pal, "导出诊断日志…").clicked() {
-                    self.export_diag();
-                }
-                if secondary_button(ui, &pal, "打开日志目录").clicked() {
-                    self.open_logs();
-                }
-            });
-            if let Some((msg, ok)) = &self.settings_msg {
-                ui.add_space(6.0);
-                ui.add(Label::new(RichText::new(msg).color(if *ok { pal.green } else { pal.amber }).size(13.0)).wrap());
             }
+            ui.add_space(10.0);
+            if tab_now == SettingsTab::Service {
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "诊断与日志");
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_button(ui, pal, "导出诊断日志").clicked() {
+                        self.export_diag();
+                    }
+                    if secondary_button(ui, pal, "打开日志目录").clicked() {
+                        self.open_logs();
+                    }
+                });
+            });
             ui.add_space(10.0);
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "关于与退出");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("瞬语 {VERSION}")).color(pal.text).size(13.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if danger_button(ui, pal, "退出瞬语").clicked() {
+                        if secondary_button(ui, pal, "退出瞬语").clicked() {
                             self.exiting = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
                 });
             });
+            }
             ui.add_space(16.0);
         });
     }
@@ -1681,6 +1900,26 @@ impl ShunyuApp {
             Confirm::ClearInbox => ("清空收件箱？", "将删除收件箱内的全部文件。", "清空收件箱"),
         };
         let mut close = false;
+        // 模态遮罩：拦截背景点击；点击遮罩或按 Esc 取消
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("confirm-backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(0),
+                    Color32::from_black_alpha(if pal.light { 96 } else { 140 }),
+                );
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
         egui::Window::new("confirm-dialog")
             .title_bar(false)
             .collapsible(false)
@@ -1830,7 +2069,7 @@ pub fn run(runtime: Arc<Runtime>, shared: Arc<SharedUi>, minimized: bool) -> efr
             .with_title(crate::tray::WINDOW_TITLE)
             .with_app_id("shunyu.native")
             .with_inner_size([1060.0, 730.0])
-            .with_min_inner_size([900.0, 620.0])
+            .with_min_inner_size([1020.0, 640.0])
             .with_icon(Arc::new(icon))
             .with_visible(!minimized),
         ..Default::default()
