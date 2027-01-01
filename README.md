@@ -7,7 +7,7 @@
 ![platform](https://img.shields.io/badge/Windows%2010%2F11%20%C2%B7%20iOS%2017%2B-0f1512?style=flat-square)
 ![local-first](https://img.shields.io/badge/Local--first-ff9b3d?style=flat-square)
 ![windows-client](https://img.shields.io/badge/Windows%20client-0.10.12--native-1d2922?style=flat-square)
-![ios-app](https://img.shields.io/badge/iOS%20app-0.10.4%20build%2012-1d2922?style=flat-square)
+![ios-app](https://img.shields.io/badge/iOS%20app-0.10.5%20build%2013-1d2922?style=flat-square)
 
 <img src="design/screenshots/00-overview.png" width="720" alt="瞬语界面设计总览：待机、按住说话、预览确认、已发送与设置">
 
@@ -50,6 +50,7 @@
 - 触觉反馈、合成提示音（松手 / 识别完成 / 发送成功 / 失败 / 取消）与成功动效均可感知；音效可在设置里关闭。
 - 记录页支持点按复制、单条删除与长按菜单；保留最近 20 条。
 - 设置页采用原生 iOS 分组表单样式（白底/浅灰卡片，自动适配系统暗色模式），与主界面的复古风格分开。
+- 电脑换 IP 后自动重连：上传前先探活，旧地址不可达时通过局域网 mDNS 找回已配对电脑并自动切换，失败立即提示并可点击重试。
 
 ## 工作原理
 
@@ -111,9 +112,9 @@ cargo build --release
 | 组件 | 技术栈 | 版本 | 分发方式 |
 |---|---|---|---|
 | Windows 客户端 | Rust · egui（glow）· 单文件 exe | `0.10.12-native` | GitHub Actions artifact `Shunyu-windows-exe` |
-| iOS App | SwiftUI · iOS 17+（含 `ShunyuShare` 分享扩展） | `0.10.4`（build 12） | GitHub Actions artifact `Shunyu-unsigned-ipa`（需自行签名） |
+| iOS App | SwiftUI · iOS 17+（含 `ShunyuShare` 分享扩展） | `0.10.5`（build 13） | GitHub Actions artifact `Shunyu-unsigned-ipa`（需自行签名） |
 
-- 协议兼容 iOS 0.5–0.10.4 与 PC 0.5–0.10.12；旧 Python 客户端保留在 `pc/`，可作回退参考。
+- 协议兼容 iOS 0.5–0.10.5 与 PC 0.5–0.10.12；旧 Python 客户端保留在 `pc/`，可作回退参考。
 - 当前为自用体验版，不上架 App Store；下一阶段为 `1.0.0` 冻结发布（只修 bug、验收、GitHub Release 附 exe 与 IPA、CHANGELOG）。
 
 ## 仓库结构
@@ -137,7 +138,7 @@ docs/         产品规划、1.0 路线、各版本验证记录与交接文档
 
 ## 路线与已知限制
 
-- **已完成**：0.5.0 文字投送 → 0.5.1 分享扩展 → 0.6.0 图片/扫描/OCR → 0.7.0 长语音与可编辑预览 → 0.7.1 录音动效 → 0.8.0 本地小模型润色 → 0.9.0 在线 API 整理 → 0.10.0 连接可靠与粘贴保护 → 0.10.1–0.10.12 界面打磨、单条删除、接收提醒与音效反馈；iOS 0.10.4 设置页改为原生系统分组表单（浅色/暗色随系统）。
+- **已完成**：0.5.0 文字投送 → 0.5.1 分享扩展 → 0.6.0 图片/扫描/OCR → 0.7.0 长语音与可编辑预览 → 0.7.1 录音动效 → 0.8.0 本地小模型润色 → 0.9.0 在线 API 整理 → 0.10.0 连接可靠与粘贴保护 → 0.10.1–0.10.12 界面打磨、单条删除、接收提醒与音效反馈；iOS 0.10.4 设置页改为原生系统分组表单（浅色/暗色随系统）；iOS 0.10.5 修复电脑 IP 变化后语音上传等待 120 秒超时（上传前探活 + mDNS 自动重连与重试）。
 - **下一步**：`1.0.0` 冻结发布，详见 [1.0 迭代规划](docs/1.0-规划.md)。
 - **已知限制（摘要）**：
   - 体验版，不上架 App Store；iOS 需自备签名，免费签名 7 天有效。

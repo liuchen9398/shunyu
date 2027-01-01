@@ -1,4 +1,4 @@
-# 瞬语 iOS App（`ios/Shunyu/`，0.10.4）
+# 瞬语 iOS App（`ios/Shunyu/`，0.10.5）
 
 > 对讲机式语音输入器的 iPhone 端：按住说话 → 松开得到整理好的文字 → 预览确认或直发 → 文字出现在 Windows 当前输入框。
 > 界面按 `design/` 的复古对讲机 × 水晶风格设计稿实现。
@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.10.4（build 12，体验版） |
+| 版本 | 0.10.5（build 13，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -54,7 +54,7 @@ ios/Shunyu/
   - 启动 / 回前台刷新 `/api/health`；未连接时每 6 秒自动重试；已连接时每 30 秒轻量心跳；网络失败自动重试 1 次（0.45 秒间隔）
   - 状态行文字/颜色：`连接中…` / `已连接 · 电脑名` / `已连接 · 电脑名 · 已暂停` / `配对已失效 · 点此重扫` / `未连接 · 点此重试`；点击状态行刷新，配对失效时直接进入重新扫码页
   - 空闲状态显示卡右侧药丸：`需重新配对`（红）/ `电脑已暂停`（琥珀）
-  - **IP 变化 / 换 Wi-Fi 自动重连（0.10.0）**：健康检查传输失败时，通过 Bonjour 浏览 `_shunyu._tcp.`（PC 端 mDNS 广播，TXT 只含 PC 名/版本/协议，不含 Token），解析候选 IPv4 地址与端口后逐个用已保存 Token 请求 `/api/health`（1.5 秒超时）；验证通过即更新配对地址并重连（同时刷新模板/暂停状态/离线队列）；发现节流 15 秒，`NSBonjourServices`（`_shunyu._tcp`）已在 `project.yml` 声明
+  - **IP 变化 / 换 Wi-Fi 自动重连（0.10.0，0.10.5 增强）**：健康检查传输失败时，通过 Bonjour 浏览 `_shunyu._tcp.`（PC 端 mDNS 广播，TXT 只含 PC 名/版本/协议，不含 Token），解析候选 IPv4 地址与端口后逐个用已保存 Token 请求 `/api/health`（1.5 秒超时）；验证通过即更新配对地址并重连（同时刷新模板/暂停状态/离线队列）；发现节流 15 秒（上传前与失败重试可 `force` 跳过），`NSBonjourServices`（`_shunyu._tcp`）已在 `project.yml` 声明。**0.10.5**：`refreshHealth` 第一次传输失败即尝试 mDNS 重发现（不再等第二次 4 秒超时，`health` 默认超时 4→2.5 秒）；语音/文本/媒体上传前先 `ensureReachableForUpload()`（2 秒 `health` 探活 → 失败则强制重发现并验证 → 仍失败立即报 `未连接到电脑…` 并可点重试），上传途中网络错误且重发现成功会重试一次，避免在旧 IP 上等满 120 秒 `utterance` 超时
 - **按住说话**：PTT 按住开始（16kHz/16bit/单声道 WAV），松手上传；最长 60 秒自动停止；过短（<0.35 秒）提示
 - **上滑取消**：按住后上滑超过 70pt 进入取消区（触觉 + 文案/电平变化），松手不发送
 - **录音反馈**：TX 红灯、REC、计时、12 根电平条；开始/取消区/成功/失败触觉（可关）；**音效反馈（0.10.3，可关）**：松手结束短促音、识别完成提示音、发送成功上行三音、失败/取消提示音（运行时合成短 WAV，`.ambient` 尊重静音开关）；松手结束加中等触觉
@@ -72,7 +72,7 @@ ios/Shunyu/
   - 已连接电脑：设备信息 + 在线状态点、`重新扫码配对`、`移除配对`（红色 + 确认弹窗）
   - 输入：`发送模式`、`整理强度`、`场景模板`（原生 Picker 子页选择，模板为空时点击提示）、`语言`、`语音口令`（说明弹窗）
   - 体验：`保持屏幕常亮`、`触觉反馈`、`音效反馈`（原生 Toggle，默认绿色；音效开启时播放试听）、`保留历史记录`（进入记录页）
-  - 关于：版本（`0.10.4 · 体验版`）、型号；footer 灰字 `语音识别在局域网完成`；左上角系统返回按钮 `返回`、导航标题 `设置`
+  - 关于：版本（`0.10.5 · 体验版`）、型号；footer 灰字 `语音识别在局域网完成`；左上角系统返回按钮 `返回`、导航标题 `设置`
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
 - **界面交互（M2）**：
   - 首页只保留 PTT 两侧的「记录 / 设置」两个侧键（已移除顶栏重复的设置圆钮）
@@ -98,6 +98,10 @@ ios/Shunyu/
   - `发送模式`/`整理强度`/`场景模板` 改为原生 `Picker` + `.navigationLink` 子页（选择后自动返回；保留原触觉反馈；模板列表为空时点击行仍 toast 提示）；`语言`/`版本`/`型号` 用 `LabeledContent`；`保持屏幕常亮`/`触觉反馈`/`音效反馈` 改为原生 `Toggle`（系统默认绿色开关；音效开启经 `toggleSound()` 试听）；`保留历史记录` 点击进入记录页；`重新扫码配对` 蓝色文字按钮、`移除配对` 红色 destructive 按钮（原 alert 保留）。
   - `RootView`：设置页不再套 `MetalBackground`，保留原滑入转场；`.preferredColorScheme` 动态化——仅当设置页显示且其上没有记录/重扫配对/发送页时传 `nil`（跟随系统浅色/暗色，系统浅色为白底/浅灰卡片，暗色为黑底/深灰卡片），其它页面仍强制 `.dark`（复古页面状态栏/键盘保持暗色）。
   - 验证：云构建 run `53121400644` 成功；IPA 2,587,814 字节、SHA-256 `283512ED0BD8A7358E46038D603D7DA5FD7B66FE785F1D4797EE0BFBFEE371A1`，Info.plist `0.10.4/12`；浅色/暗色实际渲染与子页交互待真机确认。
+- **电脑 IP 变化自动重连修复（0.10.5，build 13）**：
+  - 背景：用户真机反馈录音后一直显示“正在识别”，约 120 秒后提示“电脑响应超时，请检查电脑端是否正常运行”；PC 端排查（`docs/0.10.1-打磨记录.md` 4.4）确认服务正常、请求未到达电脑，`devices.json` 的 `last_seen` 停在 11:36，mDNS 正常广播 `192.168.1.201:17890`；原逻辑上传不会重发现、`refreshHealth` 要等两次 4 秒超时后才重发现，且 `utterance` 超时为 120 秒。
+  - 改动：`rediscoverPairedPC(force:)`（可跳过 15 秒节流）；`ensureReachableForUpload()`（2 秒 `health` 探活 → 等待进行中的发现 → 强制 mDNS 重发现并用已保存 Token 验证 → 失败置 `connected=false`）；`performUpload` 先探活（失败立即 `未连接到电脑，请确认手机与电脑在同一 Wi‑Fi，并检查电脑端是否正常运行`，保留 `.upload(data)` 重试）并把成功处理抽为 `handleUploadResult(_:data:mode:direct:)`；`sendDraftText`/`uploadMedia` 同样先探活（文本不可达立即入离线队列，媒体上传途中网络错误重发现后重试一次）；`refreshHealth` 第一次失败即重发现；`APIClient.health(timeout:)` 默认 2.5 秒。
+  - 构建：run `53165194779`（commit `8349bb9`），attempt 1 因 macOS hosted runner 容量不足未分配而失败，`gh run rerun` 后 attempt 2 成功；IPA 2,593,279 字节、SHA-256 `238C18CC97D31559B5D295A59A8B4EB8D6C34E6C3AF2410C3B7E0CF4A6180E4E`，Info.plist `0.10.5/13`；真机重连路径待安装新 IPA 验证（覆盖安装保留配对；若网络层仍不可达可用手机 Safari 打开 `http://192.168.1.201:17890/` 自查，或重新扫码配对）。
 
 ## 构建与安装（无 Mac）
 
@@ -123,4 +127,4 @@ ios/Shunyu/
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“记录”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
 - 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0、0.10.1 打磨）
-- 当前未签名 IPA：0.10.4 build 12，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,587,814 字节，SHA-256 `283512ED0BD8A7358E46038D603D7DA5FD7B66FE785F1D4797EE0BFBFEE371A1`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
+- 当前未签名 IPA：0.10.5 build 13，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`（2,593,279 字节，SHA-256 `238C18CC97D31559B5D295A59A8B4EB8D6C34E6C3AF2410C3B7E0CF4A6180E4E`）；云端构建号见 `../../docs/0.10.1-打磨记录.md`
