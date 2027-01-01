@@ -1,4 +1,4 @@
-# 瞬语 iOS App（M2 体验版，`ios/Shunyu/`）
+# 瞬语 iOS App（`ios/Shunyu/`，0.10.0）
 
 > 对讲机式语音输入器的 iPhone 端：按住说话 → 松开得到整理好的文字 → 预览确认或直发 → 文字出现在 Windows 当前输入框。
 > 界面按 `design/` 的复古对讲机 × 水晶风格设计稿实现。
@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.7.1（build 7，体验版） |
+| 版本 | 0.10.0（build 8，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -30,7 +30,8 @@ ios/Shunyu/
    ├─ ShunyuApp.swift       入口（在 RootView.swift 内）
    ├─ Shunyu.entitlements   App Group entitlement
    ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill
-   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR
+   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR、IP 变化自动重连
+   ├─ BonjourDiscovery.swift 局域网 mDNS 发现（`_shunyu._tcp.`；仅返回候选地址，身份由已保存 Token 调 `/api/health` 验证）
    ├─ APIClient.swift       URLSession 客户端（health / utterance / sendText / uploadMedia / commit / cancel；带 template 参数）
    ├─ Models.swift          PairConfig、PairURI、TemplateInfo、HistoryItem、OutboxItem、接口模型、错误类型
    ├─ Theme.swift           调色板（Palette）与字体扩展
@@ -52,6 +53,7 @@ ios/Shunyu/
   - 启动 / 回前台刷新 `/api/health`；未连接时每 6 秒自动重试；已连接时每 30 秒轻量心跳；网络失败自动重试 1 次（0.45 秒间隔）
   - 状态行文字/颜色：`连接中…` / `已连接 · 电脑名` / `已连接 · 电脑名 · 已暂停` / `配对已失效 · 点此重扫` / `未连接 · 点此重试`；点击状态行刷新，配对失效时直接进入重新扫码页
   - 空闲状态显示卡右侧药丸：`需重新配对`（红）/ `电脑已暂停`（琥珀）
+  - **IP 变化 / 换 Wi-Fi 自动重连（0.10.0）**：健康检查传输失败时，通过 Bonjour 浏览 `_shunyu._tcp.`（PC 端 mDNS 广播，TXT 只含 PC 名/版本/协议，不含 Token），解析候选 IPv4 地址与端口后逐个用已保存 Token 请求 `/api/health`（1.5 秒超时）；验证通过即更新配对地址并重连（同时刷新模板/暂停状态/离线队列）；发现节流 15 秒，`NSBonjourServices`（`_shunyu._tcp`）已在 `project.yml` 声明
 - **按住说话**：PTT 按住开始（16kHz/16bit/单声道 WAV），松手上传；最长 60 秒自动停止；过短（<0.35 秒）提示
 - **上滑取消**：按住后上滑超过 70pt 进入取消区（触觉 + 文案/电平变化），松手不发送
 - **录音反馈**：TX 红灯、REC、计时、12 根电平条；开始/取消区/成功/失败触觉（可关）
@@ -86,7 +88,7 @@ ios/Shunyu/
 2. 右键托盘图标 → **配对新设备…** → 选与手机同一网络的 IP（默认推荐有线/Wi‑Fi）
 3. 手机打开「瞬语」→ 允许相机/麦克风/本地网络权限 → 扫描二维码（或手动输入）→ 状态行显示“已连接 · DESKTOP-57JJIRK”
 4. 电脑鼠标点目标输入框 → 手机按住 PTT 说话 → 松手 → 预览点“发送”或直发模式直接写入
-5. 场景模板：托盘电脑端 `rules.yaml` 的 `templates`（默认 待办 / 邮件 / 引用）；手机设置页选择后生效
+5. 场景模板：电脑端 `rules.yaml` 的 `templates`（默认 待办 / 邮件 / 引用 / 需求整理 / 会议纪要；后两项 `engine: llm`，在线或本地模型整理）；模板列表由电脑端 `/api/health` 下发，手机设置页选择后生效
 6. 词典/热词：托盘「词典与热词…」里添加（如 `sidely → Sideloadly`）保存即可生效
 7. 说“换行 / 新段落 / 删除上一句”使用语音口令（独立出现时生效）
 
@@ -95,5 +97,5 @@ ios/Shunyu/
 - M0/M1 实测记录见 `../../docs/M0-验证记录.md`、`../../docs/M1-验证记录.md`；M2 交付与验证见 `../../docs/M2-验证记录.md`
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“最近历史”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
-- 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0）
-- 当前未签名 IPA：0.7.1 build 7，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小、SHA-256 与云端构建号见 `../../docs/0.7.1-验证记录.md`
+- 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.8.0、0.9.0、0.10.0）
+- 当前未签名 IPA：0.10.0 build 8，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小、SHA-256 与云端构建号见 `../../docs/0.10.0-验证记录.md`

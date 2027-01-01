@@ -1,19 +1,19 @@
-# 瞬语 — Windows 原生客户端（Rust，`0.9.1-native`）
+# 瞬语 — Windows 原生客户端（Rust，`0.10.1-native`）
 
 > 用 **Rust + egui/eframe** 重写的原生 Windows 桌面客户端，替代 Python 托盘版作为当前主客户端。
-> 兼容 iOS「瞬语」0.5–0.7.1 的语音（含长语音）、文字、媒体投送与编辑预览协议；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对**。
+> 兼容 iOS「瞬语」0.5–0.10.0 的语音（含长语音）、文字、媒体投送与编辑预览协议；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对**。
 
 ## 特点
 
-- **单文件 exe**：`dist\Shunyu.exe`（约 31.7 MB，静态链接 sherpa-onnx/onnxruntime，运行不依赖 Python / .NET / 安装包；本地极小模型与 llama.cpp **不内嵌**，由用户自行下载放置）。
+- **单文件 exe**：`dist\Shunyu.exe`（约 33.0 MB，已嵌入多尺寸应用图标；静态链接 sherpa-onnx/onnxruntime，运行不依赖 Python / .NET / 安装包；本地极小模型与 llama.cpp **不内嵌**，由用户自行下载放置）。
 - **快速启动**：启动即显示 HTTP 服务与原生窗口/托盘图标，模型在后台线程加载（图标状态点琥珀色 → 就绪变绿）；启动期间的识别请求会等待模型就绪（最多 30 秒）而不是直接失败。
 - **Win11 Fluent 风格原生界面**（egui 自绘，GPU 加速）：
-  - 单窗口 + 左侧导航：**概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置**
+  - 单窗口 + 左侧导航：**概览 / 配对新设备 / 词典与热词 / 记录 / 设置**
   - 跟随系统深浅色与系统强调色（`AppsUseLightTheme` / `AccentColor`，每 1.5 秒检测一次变化）
   - 系统微软雅黑中文字体、DWM 暗色标题栏与 Win11 圆角窗口、卡片/按钮/输入框/下拉/复选框统一主题
   - 配对页：网卡友好名（`以太网 / WLAN`，自动映射 GUID）、推荐排序、二维码、Token 显示/复制/重置、已配对设备移除、防火墙状态/一键添加
   - 词典页：词条列表、增改删、保存并生效（只替换 `rules.yaml` 的 `dictionary:` 段并保留注释）、重新读取、打开文件
-  - 历史页：保留开关、20 条列表、逐条复制、清空（确认）
+  - 记录页：统一按时间倒序展示历史（语音/文本）与收件箱（图片/PDF）——保留历史开关、类型标签（语音/文本/图片/PDF）、文本复制、媒体打开、打开收件箱文件夹、清空历史/清空收件箱（各自确认弹窗）；概览「最近记录」合并显示前 5 条
   - 设置页：监听地址/端口、粘贴方式、恢复剪贴板/延迟、智能恢复、整理强度、保留历史、线程数、模型预热、**智能润色（开关 / 模型下拉 / 状态 / 打开下载页 / 选择模型文件 / 重新扫描 / 运行环境下载页 / 润色线程数）**、**在线整理（开关 / 服务 / 模型 / 接口地址 / API Key / 清除 Key / 状态 / 每日上限 / 今日调用）**、开机自启、全局快捷键、防火墙、诊断导出、退出
 - **原生系统托盘**（`tray-icon` + `muda`，独立 Win32 消息线程）：
   - 状态点：绿=服务中 / 灰=已暂停 / 琥珀=正在加载模型 / 红=异常（服务启动失败或模型加载失败）
@@ -22,10 +22,16 @@
   - 单实例（与 Python 版共用 `Local\ShunyuTrayMutex`）：再次启动会唤起已有窗口
 - **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收、`Ctrl+Alt+R` 重贴最近一条（可在设置里关闭）
 - **手机文字投送**：`POST /api/text`（默认原样，仅裁剪首尾空白；`mode=light` 走规则整理）；iOS 顶栏发送入口（粘贴/发送）、离线队列自动重试
-- **手机图片/文件投送**：`POST /api/media`（PNG/PDF ≤20 MB）保存到 `%APPDATA%\shunyu\inbox`；PNG 可同时写入剪贴板（`CF_DIB`）供直接 Ctrl+V；iOS 相册、系统文档扫描、OCR、分享扩展可发
+- **手机图片/文件投送**：`POST /api/media`（PNG/PDF ≤20 MB）保存到 `%APPDATA%\shunyu\inbox` 并记录到 `inbox.json` 索引（最多 200 条，启动加载时过滤已删除文件）；PNG 可同时写入剪贴板（`CF_DIB`）供直接 Ctrl+V；iOS 相册、系统文档扫描、OCR、分享扩展可发；`GET/DELETE /api/inbox` 查看/清空
+- **局域网自动发现（mDNS）**：HTTP 服务启动后广播 `_shunyu._tcp.local.`（`mdns-sd 0.23`）——实例名为电脑名，主机 `shunyu-<主机名>.local.`，TXT 仅 `name` / `version` / `proto`（**不包含 Token**）；`0.0.0.0` 自动广播本机地址，绑定特定 IP 时只广播该 IP；失败只记日志；退出时注销；`health.features` 含 `mdns`
 - **长语音分段**：`POST /api/utterance` 支持最长 300 秒 WAV（请求体 ≤12 MB）；>60 秒按静音切 ≤28 秒片段逐段识别、按序合并成一条成稿后统一走一次规则整理，整条语音只记一条历史；响应带 `segments`
 - **预览可编辑**：`POST /api/commit` 支持可选 `text`（手机预览编辑后的文本），同步更新待发送、历史条目与 `Ctrl+Alt+R` 重贴内容；旧请求不带 `text` 行为不变
 - **自动粘贴**：剪贴板 + Ctrl+V（智能恢复：仅当剪贴板仍是本次文本才恢复），失败回退 SendInput Unicode 逐字；失败诊断（管理员目标窗口 `elevated_target` / `sendinput_failed`、前台进程、文本保留在剪贴板）
+- **粘贴保护**：自动粘贴前检测前台，命中则不写剪贴板、不发送按键，返回 `ok:false, error:"protected", protection:"…"`，文本照常进入历史/待发送并提示 `自动粘贴失败：…已跳过自动粘贴`：
+  - 密码框：原生编辑控件 `EM_GETPASSWORDCHAR` + UI Automation（`IUIAutomation::GetFocusedElement` → `CurrentIsPassword`，覆盖浏览器 / Electron / WPF 等；`windows 0.101`，线程内 `CoInitializeEx(MTA)`）；
+  - 敏感程序名单（密码管理器与系统凭据界面：KeePass / KeePassXC / 1Password / Bitwarden / LastPass / Dashlane / Keeper / Enpass / RoboForm / LogonUI / LockApp / consent / CredentialUIBroker）；
+  - 管理员窗口（瞬语自身未提权时）；无焦点/桌面/任务栏（`secure_desktop`）；
+  - 已知限制：.NET WinForms `UseSystemPasswordChar` 密码框实测两者均无法识别
 - **规则整理**：口头禅（含弱填充词）、重复合并（叠词白名单）、改口保留后半句（“不对，我是说…”）、保护词、语音口令 `换行 / 新段落 / 删除上一句`、词典纠错、自定义正则 `replacements`、中文百分比 ITN、规范清洗（全半角/中文标点/省略号/重复句折叠）、轻结构化（第一/第二、首先/其次/最后、1. 2. 3. → 分行编号）、场景模板（`engine: rule|llm` 与 `prompt`，缺省 rule）、中英空格、异常语种字符清理、句末句号、超长回退原文不截断；正则带缓存（回归样本平均约 1 ms 内）；`rules.yaml` 缺失自动生成、旧版自动补齐（`max_chars` 500→3000、补齐 `replacements`）
 - **第二层本地极小模型润色（可选，默认关闭）**：
   - 模型清单内嵌 `pc-rust/models/llm-models.json`：Qwen2.5-0.5B-Instruct GGUF（主模型 Q4_K_M 491,400,032 字节；可选 Q4_0 428,730,208 字节；均 ≤500 MB、Apache-2.0、记录大小/SHA-256/ModelScope + Hugging Face 链接）；exe 不内嵌模型与推理运行时；
@@ -58,7 +64,7 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 .\dist\Shunyu.exe --minimized
 ```
 
-- 数据目录：`%APPDATA%\shunyu`（与 Python 版共用）：`config.json`、`rules.yaml`、`history.json`、`devices.json`、`online-usage.json`（在线用量，按日）、`logs\shunyu.log`、手机投送的图片/PDF 在 `inbox\`；本地润色模型在 `models\llm\`（含 `verified.json`），推理运行时 `llama-server.exe` 放 `llm\`（或 exe 同目录 / 同目录 `llm\`）；在线 API Key 在 Windows 凭据管理器 `Shunyu/OnlineApiKey`（不在数据目录）。
+- 数据目录：`%APPDATA%\shunyu`（与 Python 版共用）：`config.json`、`rules.yaml`、`history.json`、`devices.json`、`online-usage.json`（在线用量，按日）、`inbox.json`（收件箱索引）、`logs\shunyu.log`、手机投送的图片/PDF 在 `inbox\`；本地润色模型在 `models\llm\`（含 `verified.json`），推理运行时 `llama-server.exe` 放 `llm\`（或 exe 同目录 / 同目录 `llm\`）；在线 API Key 在 Windows 凭据管理器 `Shunyu/OnlineApiKey`（不在数据目录）；mDNS 仅在局域网广播（不落盘）。
 - 模型目录来自 `config.json` 的 `model_dir`（本机为 `pc\models\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`）；若未配置则依次查找 `exe目录\models\…`、上级、上上级及项目 `pc\models\…`。
 - 从 Python 版切换：先结束 `pythonw run_tray.py` / `python run_tray.py` 进程，再启动 `Shunyu.exe`（两者互斥，端口/Token/数据不变）。
 - 回退到 Python 版：托盘退出或结束 `Shunyu.exe`，再运行 `pc\run_tray.ps1`。
@@ -69,22 +75,22 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 仓库公开，标准 runner 免费。push 到 `pc-rust` 构建相关路径（`src/**`、`models/**`、`Cargo.toml`、`Cargo.lock`、`build.rs`、`VERSION`）或 workflow 文件会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
 
-1. `cargo test --release`（**75 项**：规则 28 + 本地润色 `llm` 10 + 在线整理 `online` 10 + WAV/长语音分段 7 + HTTP 集成 17 + 自启/防火墙/单实例 3）；
+1. `cargo test --release`（**81 项**：规则 28 + 本地润色 `llm` 11 + 在线整理 `online` 10 + 收件箱 `inbox` 2 + 局域网发现 `discovery` 1 + 粘贴保护 `inject` 1 + WAV/长语音分段 7 + HTTP 集成 18 + 自启/防火墙/单实例 3）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
-3. 读取 `VERSION`（如 `0.9.1-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
-4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.9.1-native.exe`，保留 30 天）。
+3. 读取 `VERSION`（如 `0.10.1-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION`、Windows 版本资源（`FileVersion`/`ProductVersion`）与图标资源（`assets/shunyu.ico`），产物命名 `Shunyu-<VERSION>.exe`；
+4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.10.1-native.exe`，保留 30 天）。
 
 云构建成功后把产物下载到 `dist`（agent 每次自动执行）：
 
 ```powershell
 gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
-# 得到 pc-rust\dist\Shunyu-0.9.1-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
+# 得到 pc-rust\dist\Shunyu-0.10.1-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
 ```
 
 ### 版本号
 
-- 唯一来源：`pc-rust/VERSION`（当前 `0.9.1-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.9.2-native`…）。
-- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.9.1-native`）。
+- 唯一来源：`pc-rust/VERSION`（当前 `0.10.1-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.10.2-native`…）。
+- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.10.1-native`）。
 - 版本号字符串只影响展示与 `version` 字段值，不改变 HTTP 协议结构。
 
 ### 本地构建（仅在明确需要时）
@@ -94,7 +100,7 @@ gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
 ```powershell
 cd "D:\Claude project\shunyu\pc-rust"
 
-# 测试（75 项）
+# 测试（81 项）
 cargo test --release
 
 # 发布构建
@@ -105,9 +111,9 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.9.1-native.exe` 均来自云构建 run `53097570940`：31,904,256 字节，SHA-256 `233642baebd07c86fbbfccda65e55adbb4d76fa7ec89371ff518b258cb7fd80c`，exe 文件属性 FileVersion/ProductVersion = `0.9.1-native`（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.10.1-native.exe` 均来自云构建 run `53100812040`：32,982,528 字节，SHA-256 `c51cae92f55f726ab90a212c4c4f8d30a514d3a08ae3677d37201524cfcc187c`，exe 文件属性 FileVersion/ProductVersion = `0.10.1-native`、已嵌入应用图标（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
-- 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`（含 `Win32_UI_Controls_Dialogs` 文件选择框、`Win32_System_JobObjects`、`Win32_Security_Credentials` 凭据管理器）、`sha2 0.11`、`ureq 2.12`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
+- 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`（含 `Win32_UI_Controls_Dialogs` 文件选择框、`Win32_System_JobObjects`、`Win32_Security_Credentials` 凭据管理器等）、`windows 0.101`（仅 `Win32_UI_Accessibility` + `Win32_System_Com`，UI Automation 密码框检测）、`mdns-sd 0.23`（禁默认 async，仅 `logging`）、`sha2 0.11`、`ureq 2.12`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等；构建依赖 `embed-resource 3`（版本资源 + 图标）。
 
 ## HTTP 协议（兼容 0.5–0.7.1 手机端）
 
@@ -115,18 +121,26 @@ cargo clean
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | `ok/version("0.9.1-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds(60)/long_max_seconds(300)/default_mode/dry_run/features(["text","media","long_audio","edit_preview","llm_local","online_api"])/llm/enabled…/online/enabled…/text_max_chars(10000)/media_max_bytes(20971520)/audio_max_bytes(12582912)/templates[{id,name,engine}]`；`llm` = `{enabled, model, state(not_imported\|ready\|runtime_missing\|running\|failed\|verifying\|loading), model_ready, loaded, runtime, last_ms, last_error}`；`online` = `{enabled, provider(deepseek\|custom), model, state(disabled\|missing_key\|daily_limit\|ready), daily_limit, today:{calls,prompt_tokens,completion_tokens,cache_hit_tokens,cost_yuan}, last:null\|{status,reason,model,ms,at}}`（不含 Key 与 base_url） |
+| GET | `/api/health` | `ok/version("0.10.1-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds(60)/long_max_seconds(300)/default_mode/dry_run/features(["text","media","long_audio","edit_preview","llm_local","online_api","mdns"])/llm/enabled…/online/enabled…/text_max_chars(10000)/media_max_bytes(20971520)/audio_max_bytes(12582912)/templates[{id,name,engine}]`；`llm` = `{enabled, model, state(not_imported\|missing\|corrupt\|ready\|runtime_missing\|running\|failed\|verifying\|loading), model_ready, loaded, runtime, last_ms, last_error}`（`missing`=有校验记录但模型文件缺失，`corrupt`=文件大小或校验记录不匹配）；`online` = `{enabled, provider(deepseek\|custom), model, state(disabled\|missing_key\|daily_limit\|ready), daily_limit, today:{calls,prompt_tokens,completion_tokens,cache_hit_tokens,cost_yuan}, last:null\|{status,reason,model,ms,at}}`（不含 Key 与 base_url） |
 | POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`（≤300 秒、≤12 MB）；>60 秒自动按静音切段逐段识别并合并成一条成稿（整条只记一条历史）；返回 `id/raw_text/text/mode/auto_send/sent/segments/timings/changes/online/llm`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`）；`timings` 含 `audio_ms/asr_ms/clean_ms/online_ms/llm_ms/total_ms/segments` |
 | POST | `/api/text?mode=raw\|light&auto_send=0\|1&template=<id>` | 请求体 = JSON `{"text":"…"}`（上限 10000 字）；`raw`（默认）仅裁剪首尾空白原样发送、`light` 走规则整理（并按配置依次尝试在线/本地润色）；返回结构同上，`id` 前缀 `t_`；文本记录进历史。错误：`422 invalid_json/empty_text`、`413 text_too_large`、`503 paused`、`409 busy`；不走语音模型 |
 | POST | `/api/media?paste=0\|1` | 请求体 = 原始文件字节；`Content-Type` 仅 `image/png` / `application/pdf`（≤20 MB）；`X-File-Name`（percent-encoded UTF-8）可选；保存到 `%APPDATA%\shunyu\inbox\`（清洗文件名、重名 `-1` 编号）；`paste=1`（默认）且为 PNG 时写入剪贴板 `CF_DIB`（不恢复旧剪贴板）。返回 `ok/id(m_...)/kind/name/path/size/pasted`。错误：`415 unsupported_media_type`、`422 invalid_media`、`413 media_too_large`、`500 save_failed`、`503 paused` |
 | POST | `/api/commit` | `{"id":"...", "text":"..."}`：`text` 可选（预览编辑后的文本，trim 后非空且 ≤10000 字；不带则用原文）；120 秒内有效；失败保留（编辑后的）待发送可重试；返回 `ok/id/sent/text/inject`（失败带 `message`）。编辑文本同步更新历史与重贴最近一条 |
 | POST | `/api/cancel` | `{"id":"..."}`；丢弃待发送并从历史移除 |
+| GET | `/api/inbox` | 需 `X-Pair-Token`；返回 `{ok:true, items:[{id, kind(image\|pdf), name, size, ts, pasted}]}`（最新在前；不暴露本地 `path`/`file`） |
+| DELETE | `/api/inbox` | 需 `X-Pair-Token`；删除 `inbox\` 目录下全部文件并清空索引；返回 `{ok:true, cleared:N}` |
 
 错误：`401 bad_token`、`409 busy`、`410 expired`、`413 audio_too_large / text_too_large / media_too_large`、`415 unsupported_media_type`、`422 invalid_audio / empty_text / invalid_json / invalid_media`、`503 paused / model_loading / model_failed`、`500 save_failed`。
 
 **第二层本地润色（可选，默认关闭）**：`llm_enabled=true` 且模型/运行环境就绪时，`mode=light` 会先做规则整理，再用本地 `llama-server` 对规则结果 `base` 润色后套模板格式；响应 `llm = {used, status:"ok"|"disabled"|"fallback", model?, reason?, ms, template_engine?}`，`reason ∈ not_imported | runtime_missing | too_long | timeout | error | no_model | output_invalid`。任何缺失/损坏/超时（默认 9 秒）/超过 240 字/输出不合格都回退第一层规则结果（`text` 不变规则成稿）；`raw` 模式不调用（`llm.status="disabled"`）。`rules.yaml` 模板用 `engine: llm` + `prompt` 指定用本地模型润色；`rule`（默认）模板则在润色后套 format。
 
 **第三层在线 API 整理（可选，默认关闭）**：`online_enabled=true` 时，`mode=light` 对规则整理后的 `base`（≤3000 字）调用在线 API（DeepSeek `deepseek-flash` 或自定义 OpenAI 兼容），成功套模板 `format` 并返回（本地层 `llm={used:false,status:"skipped"}`）；失败时回退第二层（若启用）或第一层规则结果。响应顶层 `online`：成功 `{used:true, status:"ok", provider, model, ms, usage:{prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens, cost_yuan}, template_engine?}`；失败 `{used:false, status:"fallback", reason ∈ missing_key|daily_limit|too_long|timeout|auth|insufficient_balance|rate_limit|http_error|invalid_response|invalid_output|network|error, provider, model, ms, template_engine?}`；未启用 `{used:false, status:"disabled"}`；`raw` 不调用（`online.status="disabled"`）。API Key 只存 Windows 凭据管理器 `Shunyu/OnlineApiKey`；日志仅记录状态/耗时/tokens/费用。
+
+**收件箱（0.10.0）**：`/api/media` 保存成功后写入 `inbox.json` 索引（`{id,kind,name,file,size,ts,pasted}`，最多 200 条；启动/加载时过滤已删除文件）；`GET/DELETE /api/inbox`；PC 「记录」页将历史（语音/文本）与收件箱（图片/PDF）按时间合并显示。
+
+**粘贴保护（0.10.0）**：所有自动粘贴路径（`/api/utterance`、`/api/text` 的 `auto_send=1`、`/api/commit`、`Ctrl+Alt+R` 重贴）先检测前台；命中保护时返回 `inject={ok:false, method:"protected", error:"protected", protection:"password_field|sensitive_process|elevated_target|secure_desktop", detail, message, clipboard_fallback:false}` 且 `sent=false`，文本保留在待发送/历史，**不改写剪贴板**。检测：原生编辑控件 `EM_GETPASSWORDCHAR`、UI Automation（浏览器/Electron/WPF 等 `CurrentIsPassword`）、敏感进程名单、管理员窗口（瞬语未提权）、无焦点/桌面/任务栏。.NET WinForms `UseSystemPasswordChar` 密码框暂无法识别（已知限制）。
+
+**局域网发现（0.10.0）**：HTTP 服务实际 bind 成功后注册 mDNS 服务 `_shunyu._tcp.local.`（实例名电脑名、主机 `shunyu-<hostname>.local.`、TXT `name/version/proto`，无 Token）；绑定特定 IP 时只广播该 IP；退出时注销。iOS 0.10.0 在健康检查传输失败后浏览此服务并用已保存 Token 验证后重连。
 
 语音请求时限：`/api/utterance` 最多 300 秒且请求体 ≤12 MB（`AUDIO_MAX_BYTES` 常量，不再受旧配置 `max_audio_bytes` 默认 2 MB 影响）；`/api/health` 的 `max_seconds=60` 仅为旧版 iOS 保留兼容，新 iOS 读取 `long_max_seconds=300`。
 
@@ -137,8 +151,9 @@ cargo clean
 ```
 pc-rust/
 ├─ Cargo.toml / Cargo.lock
-├─ VERSION                  PC 版本号唯一来源（0.9.1-native）
-├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源
+├─ VERSION                  PC 版本号唯一来源（0.10.1-native）
+├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源与图标资源（assets/shunyu.ico）
+├─ assets/shunyu.ico        多尺寸应用图标（16–256，来自 design/assets/app-icon.png）
 ├─ README.md
 ├─ models/llm-models.json   本地极小模型清单（≤500 MB；名称/参数/量化/大小/SHA-256/许可证/下载链接；编译期内嵌）
 ├─ dist/Shunyu.exe          最新运行用 exe；dist/Shunyu-<VERSION>.exe 为云构建带版本产物（gitignore）
@@ -148,17 +163,19 @@ pc-rust/
    ├─ logger.rs             轮转日志（2MB × 3）
    ├─ rules.rs              rules.yaml 默认模板/解析（structured/replacements/词典/模板 engine+prompt，默认含 req/minutes 长模板）、旧版升级（旧默认三项追加 req/minutes）、词典读写（保留注释）
    ├─ text.rs               规则整理引擎（规范清洗/改口/ITN/替换/轻结构化；CleanResult.base；含 28 个单元测试与 58 条回归样本）
-   ├─ llm.rs                第二层本地润色：清单/模型验证（size+SHA-256）/llama-server 懒启动常驻 + Job Object/HTTP 调用/提示词与输出校验（10 个测试）
+   ├─ llm.rs                第二层本地润色：清单/模型验证（size+SHA-256，完整性 NotImported/Ok/Missing/Corrupt）/llama-server 懒启动常驻 + Job Object/HTTP 调用/提示词与输出校验（11 个测试）
    ├─ online.rs             第三层在线整理：凭据管理器 Key（CredRead/CredWrite/CredDelete）/DeepSeek 预设与自定义 OpenAI 兼容/thinking 关闭重试/超时/输出校验/用量与限额/DeepSeek 费用估算/最近状态（10 个测试）
+   ├─ inbox.rs              收件箱索引（inbox.json：添加/加载过滤缺失文件/清空目录与索引；2 个测试）
+   ├─ discovery.rs          局域网 mDNS 广播（_shunyu._tcp.local.，TXT 无 Token，1 个测试）
    ├─ asr.rs                SenseVoice（sherpa-onnx）封装 + WAV 解析 + 长语音切段/合并/编码 + 预热（7 个测试）
    ├─ store.rs              HistoryStore（20 条，含编辑后更新文本）/ DeviceStore
-   ├─ inject.rs             Win32 剪贴板（文本/PNG→CF_DIB 图片）+ SendInput + 智能恢复 + 失败诊断
-   ├─ runtime.rs            共享运行时 + 协议处理（utterance/text 的三层调度：在线→本地→规则与回退、长语音分段/media/commit 编辑文本/cancel/health）
-   ├─ server.rs             axum HTTP 服务（含 17 个集成测试，真实 TCP + HTTP；在线测试用本机假 OpenAI 兼容服务）
+   ├─ inject.rs             Win32 剪贴板（文本/PNG→CF_DIB 图片）+ SendInput + 智能恢复 + 失败诊断 + 粘贴保护（EM_GETPASSWORDCHAR/UI Automation/敏感名单/管理员/无焦点，1 个测试）
+   ├─ runtime.rs            共享运行时 + 协议处理（utterance/text 的三层调度：在线→本地→规则与回退、长语音分段/media 索引/commit 编辑文本/cancel/health/收件箱/mDNS 启动与退出）
+   ├─ server.rs             axum HTTP 服务（含 18 个集成测试，真实 TCP + HTTP；在线测试用本机假 OpenAI 兼容服务；`/api/inbox`）
    ├─ theme.rs              系统深浅色/强调色、微软雅黑字体、Fluent 视觉、DWM 标题栏
    ├─ tray.rs               独立线程托盘（图标状态点、菜单、未读、动作）+ 共享 UI 状态
-   ├─ ui.rs                 egui 原生界面（5 个页面 + 设置页「智能润色」「在线整理」区块 + 确认弹窗 + Toast + GGUF 文件选择框）
-   ├─ diag.rs               诊断 zip 导出（脱敏；含本地润色与在线整理状态，不含 API Key）
+   ├─ ui.rs                 egui 原生界面（5 个页面 + 记录页统一展示 + 设置页「智能润色」「在线整理」区块 + 确认弹窗 + Toast + GGUF 文件选择框；文案走查）
+   ├─ diag.rs               诊断 zip 导出（脱敏；含本地润色/在线整理/收件箱/局域网发现/粘贴保护状态，不含 API Key 与 Token）
    ├─ autostart.rs          开机自启（HKCU Run）
    ├─ firewall.rs           防火墙检测/提权添加
    └─ single_instance.rs    互斥量 + 唤起已有窗口
@@ -167,7 +184,7 @@ pc-rust/
 ## 已知限制 / 待人工确认
 
 - 托盘菜单点击、托盘左键打开窗口、`--minimized` 启动、管理员窗口粘贴失败提示这几条代码路径已实现，但自动化未模拟真实鼠标点击托盘菜单；建议人工点一次确认。
-- exe 已嵌入版本资源（FileVersion/ProductVersion 来自 `VERSION`），但尚未嵌入文件图标（窗口与托盘图标已内嵌；资源管理器里 exe 显示默认图标）；后续可用 rc 补上。
+- exe 已嵌入版本资源（FileVersion/ProductVersion 来自 `VERSION`）与多尺寸应用图标（`assets/shunyu.ico`，资源管理器可能缓存旧图标，刷新/复制后可显示）。
 - 单文件未签名，首次运行可能触发 SmartScreen；模型不内嵌，需保留模型目录（或修改 `config.json` 的 `model_dir`）。
 - 监听地址/端口/线程数/预热修改保存后需重启 `Shunyu.exe` 生效（界面会提示）；全局快捷键固定 `Ctrl+Alt+Space`（暂停/恢复）与 `Ctrl+Alt+R`（重贴最近一条），可一起开关。
 - 场景模板/更多口令仍通过编辑 `rules.yaml` + 「重新加载规则」配置；词典有可视化界面；`structured` 与 `replacements` 目前也通过 `rules.yaml` 配置。
@@ -176,5 +193,8 @@ pc-rust/
 - `rules.yaml` 旧版自动升级：缺失 `replacements` 时追加空列表，`max_chars: 500` 升为 3000；`templates` 缺失时追加新默认（含 `req`/`minutes`），恰为旧默认三项（todo/email/quote 无 engine/prompt）时追加 `req`/`minutes` 并重新解析校验（幂等），自定义模板不动；`max_chars` 超限时回退压缩空白后的原文且不截断。
 - 本地极小模型只做短句轻度润色与短模板（≤240 字输入、≤256 tokens 输出）；复杂改写/长结构化由在线 API（第三层）承担；本地模型/运行环境需用户自行下载并放到约定目录（设置页提供打开下载页/选择模型文件/重新扫描/运行环境下载页），不自动下载大文件。
 - 在线 API：只对 `mode=light` 生效、输入 ≤3000 字、输出 ≤4000 字，固定 10 秒超时；DeepSeek 费用为本地估算（高峰按本地时区工作日 9–12/14–18 翻倍，未区分法定节假日，以官网账单为准），自定义服务不估算费用；用量按本地日期归零，限额按成功调用次数；DeepSeek 模型名/价格可能调整；自定义服务当前只支持 `Authorization: Bearer <key>`（空 Key 则不带）；真实 DeepSeek 实测 0.42–0.94 秒/次（本机网络、空闲/高峰）。
-- 设置页「智能润色」的按钮点击（文件选择框、浏览器打开下载页）、「在线整理」的开关/下拉/输入/`清除 Key` 与托盘菜单未在自动化中模拟真实鼠标点击，建议人工点一次确认；模型导入/校验/扫描、Key 凭据读写/脱敏/回退/限额由单元测试与 live 脚本验证。
+- 粘贴保护（0.10.0）：.NET WinForms `UseSystemPasswordChar` 密码框实测无法被 `EM_GETPASSWORDCHAR` 或 UI Automation 识别（列为已知限制）；敏感程序名单为固定列表（可继续补充）；UIA 首次调用可能增加约 50–200 ms 延迟；管理员窗口/敏感程序/无焦点保护由单元测试验证（未 live 模拟）。
+- 收件箱与记录（0.10.0）：索引保留最近 200 条，文件不自动删除；`清空收件箱` 删除 `inbox\` 目录下全部文件；`打开` 使用系统默认程序；手机端 0.10.0 未新增收件箱页面（`GET/DELETE /api/inbox` 供后续使用）。
+- mDNS（0.10.0）：VPN/虚拟网卡环境可能广播多个地址，由 iOS 端逐个候选验证（每候选 1.5 s 超时）；配置/端口/电脑名修改需重启后生效（mDNS 随 HTTP 服务启动注册）；mDNS 失败只记日志不影响其他功能；`_shunyu._tcp` 的服务名/主机名规则见 `discovery.rs`。
+- 设置页「智能润色」的按钮点击（文件选择框、浏览器打开下载页）、「在线整理」的开关/下拉/输入/`清除 Key`、记录页的 `打开`/`打开收件箱文件夹`/清空确认弹窗与托盘菜单未在自动化中模拟真实鼠标点击，建议人工点一次确认；模型导入/校验/扫描/完整性、Key 凭据读写/脱敏/回退/限额、`/api/inbox`、粘贴保护（WinForms 普通框 + WPF PasswordBox）由单元测试与 live 脚本验证。
 - 依赖 GPU/OpenGL（egui glow 后端）；极端无 OpenGL 驱动的远程桌面环境可能无法渲染界面。
