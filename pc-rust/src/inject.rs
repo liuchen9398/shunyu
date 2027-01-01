@@ -143,6 +143,34 @@ fn focus_protection(hwnd: *mut c_void) -> Option<&'static str> {
     }
 }
 
+thread_local! {
+    static UIA_COM_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 用 UI Automation 检查焦点控件是否为密码框（浏览器 / Electron / WPF 等自绘或托管密码框）。
+fn uia_focused_is_password() -> Option<bool> {
+    use windows::core::IUnknown;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    UIA_COM_INIT.with(|c| {
+        if !c.get() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            c.set(true);
+        }
+    });
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_INPROC_SERVER).ok()?;
+        let element = automation.GetFocusedElement().ok()?;
+        let is_pwd = element.CurrentIsPassword().ok()?;
+        Some(is_pwd.as_bool())
+    }
+}
+
 /// 粘贴保护：密码框 / 敏感程序 / 管理员窗口 / 安全桌面（无焦点）不自动粘贴。
 fn detect_protection() -> Option<Protection> {
     let hwnd = unsafe { GetForegroundWindow() };
@@ -162,6 +190,9 @@ fn detect_protection() -> Option<Protection> {
         } else {
             kind = focus_protection(hwnd);
         }
+    }
+    if kind.is_none() && uia_focused_is_password() == Some(true) {
+        kind = Some("password_field");
     }
     kind.map(|code| Protection { code, detail: protection_detail(code, &fg) })
 }
