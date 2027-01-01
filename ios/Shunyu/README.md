@@ -11,7 +11,7 @@
 | Bundle ID | `com.shunyu.voiceinput` |
 | 版本 | 0.10.5（build 13，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
-| 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
+| 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/Shunyu/**`、`Shared/**`、`ShunyuShare/**`、`project.yml` 与 workflow 文件；`README.md` 等文档不触发） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
 
 ## 目录
@@ -106,7 +106,7 @@ ios/Shunyu/
 
 ## 构建与安装（无 Mac）
 
-1. 修改 `ios/Shunyu/**` 并 `git push` → GitHub Actions 自动运行 `iOS M1 · Build unsigned IPA`（workflow 文件名沿用 `ios-m1-build.yml`，监听 `ios/Shunyu/**`）
+1. 修改 `ios/Shunyu/` 下源码或工程文件（`Shunyu/**`、`Shared/**`、`ShunyuShare/**`、`project.yml`）并 `git push` → GitHub Actions 自动运行 `iOS M1 · Build unsigned IPA`（workflow 文件名沿用 `ios-m1-build.yml`；`README.md`、`prepare_assets.py`、`build-out/**` 等不触发构建，也可在 Actions 页手动 `workflow_dispatch`）
 2. 下载 artifact `Shunyu-unsigned-ipa`（或 `gh run download <RunID> -n Shunyu-unsigned-ipa -D ios\Shunyu\build-out`，下载前如已有同名 IPA 需先删除/换目录）
 3. Windows 上用 Sideloadly（+ 免费 Apple ID）签名安装 `Shunyu-unsigned.ipa`；详见 `../无Mac构建IPA.md`
    - 安装时若 Sideloadly 报 `Mux error (-8)` / 找不到设备：解锁 iPhone、重新插拔数据线并点“信任”；仍不行则重启 `Apple Mobile Device Service`（管理员 PowerShell：`Restart-Service "Apple Mobile Device Service"`）

@@ -5,8 +5,12 @@ name: iOS M1 · Build unsigned IPA
 
 on:
   push:
+    # 只监听参与构建的源码/工程文件：ios/Shunyu/README.md、prepare_assets.py、build-out/ 等文档或本地产物不触发构建
     paths:
-      - "ios/Shunyu/**"
+      - "ios/Shunyu/Shunyu/**"
+      - "ios/Shunyu/Shared/**"
+      - "ios/Shunyu/ShunyuShare/**"
+      - "ios/Shunyu/project.yml"
       - ".github/workflows/ios-m1-build.yml"
   workflow_dispatch:
 

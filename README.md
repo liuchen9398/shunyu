@@ -134,7 +134,7 @@ docs/         产品规划、1.0 路线、各版本验证记录与交接文档
 ## 构建
 
 - **Windows 客户端**：推送 `pc-rust/**` 自动触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`），运行 `cargo test --release`（83 项）与 release 构建，产物 `Shunyu-<VERSION>.exe`，版本唯一来源为 `pc-rust/VERSION`。本地构建需要 Rust stable + MSVC 工具链。
-- **iOS App**：推送 `ios/Shunyu/**` 自动触发 `.github/workflows/ios-m1-build.yml`（macOS runner，XcodeGen + `xcodebuild`），产物 `Shunyu-unsigned.ipa`，无需 Mac 即可构建。
+- **iOS App**：推送 `ios/Shunyu/` 下的源码与工程文件（`Shunyu/`、`Shared/`、`ShunyuShare/`、`project.yml`）自动触发 `.github/workflows/ios-m1-build.yml`（macOS runner，XcodeGen + `xcodebuild`），产物 `Shunyu-unsigned.ipa`，无需 Mac 即可构建；改 `ios/Shunyu/README.md` 等文档不会触发构建。
 
 ## 路线与已知限制
 
