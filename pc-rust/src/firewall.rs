@@ -4,10 +4,34 @@
 //! 入站「阻止」规则（公用/专用配置文件，TCP/UDP 各一条，规则名通常为程序名）。
 //! 这类规则优先于端口「允许」规则，会导致手机连不上但端口规则看起来仍然放行。
 
+use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 pub const RULE_NAME: &str = "Shunyu PC";
 pub const LEGACY_RULE_NAME: &str = "Shunyu PC M0 (TCP 17890)";
+
+/// 子进程不创建控制台窗口（GUI 进程启动 netsh/powershell 时避免弹出 cmd 黑窗）。
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const FW_PS1_NAME: &str = "shunyu_fw_add_rs.ps1";
+const FW_VBS_NAME: &str = "shunyu_fw_add_rs.vbs";
+const FW_LAUNCH_NAME: &str = "shunyu_fw_launch_rs.ps1";
+
+fn write_utf8_bom(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(text.as_bytes());
+    std::fs::write(path, bytes)
+}
+
+fn write_utf16le_bom(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(text.len() * 2 + 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for u in text.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(path, bytes)
+}
 
 // netsh 输出为本地化文本（中文 Windows 为 GBK）；以下按字节匹配中/英文的字段标签与值。
 const LABEL_NAME_ZH: &[u8] = b"\xb9\xe6\xd4\xf2\xc3\xfb\xb3\xc6:"; // 规则名称:
@@ -39,6 +63,7 @@ fn netsh_exe() -> std::path::PathBuf {
 fn netsh_show(name: &str) -> Option<std::process::Output> {
     let out = Command::new(netsh_exe())
         .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     let ok = out.status.success() && !out.stdout.is_empty();
@@ -203,6 +228,7 @@ pub fn blocking_rules_for_current_exe() -> Option<Vec<String>> {
     let exe = std::env::current_exe().ok()?;
     let out = Command::new(netsh_exe())
         .args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !out.status.success() || out.stdout.is_empty() {
@@ -222,30 +248,47 @@ New-NetFirewallRule -DisplayName \"{RULE_NAME}\" -Description \"Shunyu: allow iP
     )
 }
 
-pub fn build_launch_script(add_script_path: &std::path::Path) -> String {
-    let p = add_script_path.to_string_lossy().replace('\'', "''");
+/// 外层启动脚本（由隐藏运行的 PowerShell 执行）：弹 UAC 并以管理员身份启动 wscript.exe 运行 VBS。
+/// 不再直接提权 powershell.exe —— Windows 11 默认终端下 RunAs PowerShell 会弹出可见终端窗口；
+/// wscript 是 GUI 子系统程序，VBS 内用 WshShell.Run(..., 0, True) 隐藏运行清理/添加脚本。
+pub fn build_launch_script(vbs_path: &std::path::Path) -> String {
+    let p = vbs_path.to_string_lossy().replace('\'', "''");
     format!(
-        "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p}'\n"
+        "Start-Process wscript.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '//Nologo','{p}'\n"
+    )
+}
+
+/// VBS 脚本：隐藏窗口（0）等待执行 PowerShell 修复脚本（UTF-16LE 写出，兼容中文路径）。
+pub fn build_vbs_script(add_script_path: &std::path::Path) -> String {
+    let p = add_script_path.to_string_lossy().replace('"', "\"\"");
+    format!(
+        "Set sh = CreateObject(\"WScript.Shell\")\r\nsh.Run \"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"\"{p}\"\"\", 0, True\r\n"
     )
 }
 
 /// 弹 UAC 提权添加/更新防火墙规则（并清理当前程序的入站阻止规则）；阻塞直到完成（请在后台线程调用）。返回规则是否就绪。
 pub fn add_firewall_rule(port: u16) -> bool {
     let tmp = std::env::temp_dir();
-    let add_ps1 = tmp.join("shunyu_fw_add_rs.ps1");
-    let launch_ps1 = tmp.join("shunyu_fw_launch_rs.ps1");
+    let add_ps1 = tmp.join(FW_PS1_NAME);
+    let add_vbs = tmp.join(FW_VBS_NAME);
+    let launch_ps1 = tmp.join(FW_LAUNCH_NAME);
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    if std::fs::write(&add_ps1, rule_script(port, &exe)).is_err() {
+    if write_utf8_bom(&add_ps1, &rule_script(port, &exe)).is_err() {
         return false;
     }
-    if std::fs::write(&launch_ps1, build_launch_script(&add_ps1)).is_err() {
+    if write_utf16le_bom(&add_vbs, &build_vbs_script(&add_ps1)).is_err() {
         return false;
     }
+    if write_utf8_bom(&launch_ps1, &build_launch_script(&add_vbs)).is_err() {
+        return false;
+    }
+    // 外层 PowerShell 以 CREATE_NO_WINDOW 隐藏运行：只负责弹出 UAC 并等待 wscript 退出，不显示任何控制台窗口
     let res = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
         .arg(&launch_ps1)
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
     if let Err(e) = res {
         log::warn!(target: "shunyu", "[firewall] 添加规则失败: {e}");
@@ -291,13 +334,25 @@ mod tests {
         assert!(parse_rule_output(b"LocalPort: 17890", 17890));
         assert!(!parse_rule_output(b"LocalPort: 80", 17890));
         assert!(!parse_rule_output(b"", 17890));
-        let script = build_launch_script(std::path::Path::new("C:/tmp/add.ps1"));
-        assert!(script.contains("RunAs") && script.contains("add.ps1"));
+        let script = build_launch_script(std::path::Path::new("C:/tmp/add.vbs"));
+        assert!(script.contains("RunAs") && script.contains("wscript.exe") && script.contains("add.vbs"));
         let rule = rule_script(17890, r"D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe");
         assert!(rule.contains("New-NetFirewallRule") && rule.contains("17890"));
         assert!(rule.contains("Action.ToString() -eq 'Block'"));
         assert!(rule.contains("Remove-NetFirewallRule -Name $_.Name"));
         assert!(rule.contains(r"$exe = 'D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe'"));
+    }
+
+    #[test]
+    fn launch_scripts_hide_window_and_escape_paths() {
+        let vbs = build_vbs_script(std::path::Path::new(r"C:\tmp\a b\add.ps1"));
+        assert!(vbs.contains("CreateObject(\"WScript.Shell\")"));
+        assert!(vbs.contains("-WindowStyle Hidden"));
+        assert!(vbs.contains(r#"-File ""C:\tmp\a b\add.ps1"""#));
+        assert!(vbs.contains(", 0, True"));
+        let launch = build_launch_script(std::path::Path::new(r"C:\tmp\a'b.vbs"));
+        assert!(launch.contains("Start-Process wscript.exe -Verb RunAs"));
+        assert!(launch.contains(r"'C:\tmp\a''b.vbs'"));
     }
 
     #[test]
