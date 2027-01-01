@@ -8,6 +8,7 @@ on:
   push:
     paths:
       - "pc-rust/src/**"
+      - "pc-rust/models/**"
       - "pc-rust/Cargo.toml"
       - "pc-rust/Cargo.lock"
       - "pc-rust/build.rs"

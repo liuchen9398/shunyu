@@ -8,6 +8,7 @@ mod config;
 mod diag;
 mod firewall;
 mod inject;
+mod llm;
 mod logger;
 mod rules;
 mod runtime;
@@ -57,6 +58,7 @@ fn main() {
 
     let shared = Arc::new(tray::SharedUi::new());
     let result = ui::run(runtime.clone(), shared.clone(), minimized);
+    runtime.shutdown();
     shared.exiting.store(true, Ordering::SeqCst);
     drop(instance);
     log::info!(target: "shunyu", "========== 瞬语 退出 ==========");

@@ -17,6 +17,10 @@ pub struct Template {
     pub id: String,
     pub name: String,
     pub format: String,
+    /// `rule`（默认，仅套 format）或 `llm`（先用本地小模型润色 base，再套 format）。
+    pub engine: String,
+    /// `engine: llm` 时给本地模型的整理要求；空则用默认润色提示词。
+    pub prompt: String,
 }
 
 /// 自定义正则替换（`replacements`）：pattern 用 fancy-regex 语法，replacement 支持 `$1` 捕获组。
@@ -129,6 +133,8 @@ replacements: []
 #    replacement: "方案 $1"
 
 # 场景模板：手机端选择后，套用在整理完成的文本外层（{text} 为整理后的文本）
+# engine: rule（默认，仅套格式）| llm（先按 prompt 润色，再套 format；需在设置里启用本地模型润色）
+# prompt: engine 为 llm 时发给本地模型的整理要求（省略则用默认润色提示词）
 templates:
   - id: todo
     name: 待办
@@ -156,6 +162,8 @@ max_chars: 3000                   # 超过该字数时回退原文（不截断�
 
 pub const TEMPLATES_YAML_BLOCK: &str = r#"
 # 场景模板：手机端选择后，套用在整理完成的文本外层（{text} 为整理后的文本）
+# engine: rule（默认，仅套格式）| llm（先按 prompt 润色，再套 format；需在设置里启用本地模型润色）
+# prompt: engine 为 llm 时发给本地模型的整理要求（省略则用默认润色提示词）
 templates:
   - id: todo
     name: 待办
@@ -286,7 +294,21 @@ pub fn apply_rules_json(base: &mut EngineRules, data: &Value, append_protect: bo
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| id.clone());
-                tpls.push(Template { id, name, format: fmt });
+                let engine = match o
+                    .get("engine")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("llm") => "llm".to_string(),
+                    _ => "rule".to_string(),
+                };
+                let prompt = o
+                    .get("prompt")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                tpls.push(Template { id, name, format: fmt, engine, prompt });
             }
         }
         base.templates = tpls;

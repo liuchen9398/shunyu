@@ -89,6 +89,11 @@ fn summary(runtime: &Runtime, cfg: &config::Config, lp: &Path) -> String {
     add(&mut s, format!("加载耗时    : {load_ms:.1} ms"));
     add(&mut s, format!("预热耗时    : {warmup_ms:.1} ms  (warmup={})", cfg.warmup));
     add(&mut s, format!("模型就绪    : {}  错误={:?}", runtime.model_ready(), runtime.model_error()));
+    let llm_st = runtime.llm.ui_status(cfg);
+    add(&mut s, format!(
+        "本地润色    : enabled={} model={} threads={} verified={} loaded={} runtime={} error={:?}",
+        cfg.llm_enabled, llm_st.model_id, cfg.llm_threads, llm_st.verified, llm_st.loaded, llm_st.runtime_found, llm_st.last_error
+    ));
     add(&mut s, String::new());
     add(&mut s, "[粘贴]".to_string());
     add(&mut s, format!("方式        : {}", cfg.paste_method));

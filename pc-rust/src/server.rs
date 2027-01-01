@@ -455,8 +455,14 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.7."));
-        assert_eq!(v["features"], json!(["text", "media", "long_audio", "edit_preview"]));
+        assert!(v["version"].as_str().unwrap().starts_with("0.8."));
+        assert_eq!(v["features"], json!(["text", "media", "long_audio", "edit_preview", "llm_local"]));
+        assert_eq!(v["llm"]["enabled"], false);
+        assert_eq!(v["llm"]["model"], "qwen2.5-0.5b-instruct-q4_k_m");
+        assert_eq!(v["llm"]["state"], "not_imported");
+        assert_eq!(v["llm"]["model_ready"], false);
+        assert_eq!(v["llm"]["loaded"], false);
+        assert_eq!(v["llm"]["last_error"], Value::Null);
         assert_eq!(v["text_max_chars"], 10000);
         assert_eq!(v["media_max_bytes"], 20 * 1024 * 1024);
         assert_eq!(v["long_max_seconds"], 300);
@@ -468,6 +474,7 @@ mod tests {
         assert_eq!(devs[0].name, "小明的 iPhone");
         assert_eq!(v["templates"][0]["id"], "todo");
         assert_eq!(v["templates"][0]["name"], "待办");
+        assert_eq!(v["templates"][0]["engine"], "rule");
     }
 
     #[test]
@@ -921,9 +928,119 @@ mod tests {
         )
         .unwrap();
         env.rt.reload_rules();
-        assert_eq!(env.rt.templates_public(), vec![json!({"id": "code", "name": "代码"})]);
+        assert_eq!(
+            env.rt.templates_public(),
+            vec![json!({"id": "code", "name": "代码", "engine": "rule"})]
+        );
         let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=code", Some(TOKEN), &[], &test_wav());
         assert_eq!(v["text"], format!("【{SAMPLE_CLEAN}】"));
+    }
+
+    #[test]
+    fn llm_config_defaults_and_clamp() {
+        let old = Config::from_json_value(&json!({"token": "t", "port": 17890}));
+        assert!(!old.llm_enabled);
+        assert!(old.llm_model.is_empty());
+        assert_eq!(old.llm_threads, 4);
+        assert_eq!(old.llm_timeout_ms, 9000);
+        assert_eq!(crate::llm::resolve_model_id(&old), "qwen2.5-0.5b-instruct-q4_k_m");
+
+        let clamped = Config::from_json_value(&json!({
+            "llm_enabled": true,
+            "llm_model": " qwen2.5-0.5b-instruct-q4_0 ",
+            "llm_threads": 99,
+            "llm_timeout_ms": 100
+        }));
+        assert!(clamped.llm_enabled);
+        assert_eq!(clamped.llm_model, "qwen2.5-0.5b-instruct-q4_0");
+        assert_eq!(clamped.llm_threads, 16);
+        assert_eq!(clamped.llm_timeout_ms, 1500);
+        assert_eq!(crate::llm::resolve_model_id(&clamped), "qwen2.5-0.5b-instruct-q4_0");
+
+        let low = Config::from_json_value(&json!({"llm_threads": 0, "llm_timeout_ms": 99999}));
+        assert_eq!(low.llm_threads, 1);
+        assert_eq!(low.llm_timeout_ms, 20000);
+    }
+
+    #[test]
+    fn llm_layer_falls_back_to_rules() {
+        let env = start_env();
+        let req = |t: &str| serde_json::to_vec(&json!({"text": t})).unwrap();
+        let cancel = |id: &str| {
+            let body = serde_json::to_vec(&json!({"id": id})).unwrap();
+            let _ = j(env.port, "POST", "/api/cancel", Some(TOKEN), &[], &body);
+        };
+
+        // 默认关闭：不调用 LLM，响应带 disabled 状态与 llm_ms
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(v["llm"]["status"], "disabled");
+        assert_eq!(v["llm"]["used"], false);
+        assert_eq!(v["timings"]["llm_ms"].as_f64(), Some(0.0));
+        cancel(v["id"].as_str().unwrap());
+
+        // 开启但模型未导入：回退第一层，文本与规则一致；health 反映未下载状态
+        {
+            let mut cfg = env.rt.config();
+            cfg.llm_enabled = true;
+            env.rt.apply_config(cfg).unwrap();
+        }
+        let (st, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(h["llm"]["enabled"], true);
+        assert_eq!(h["llm"]["state"], "not_imported");
+        assert_eq!(h["llm"]["model_ready"], false);
+        assert_eq!(h["llm"]["model"], "qwen2.5-0.5b-instruct-q4_k_m");
+
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(v["llm"]["used"], false);
+        assert_eq!(v["llm"]["status"], "fallback");
+        assert_eq!(v["llm"]["reason"], "not_imported");
+        assert!(v["timings"]["llm_ms"].as_f64().unwrap() >= 0.0);
+        cancel(v["id"].as_str().unwrap());
+
+        // raw 不走 LLM
+        let (st, v) = j(env.port, "POST", "/api/text?mode=raw&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_RAW);
+        assert_eq!(v["llm"]["status"], "disabled");
+        cancel(v["id"].as_str().unwrap());
+
+        // 语音 light 同样回退第一层
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(v["llm"]["reason"], "not_imported");
+        assert!(v.get("llm_ms").is_none());
+        assert!(v["timings"]["llm_ms"].is_number());
+        cancel(v["id"].as_str().unwrap());
+
+        // engine: llm 的模板：未导入时回退第一层（规则整理 + 模板 format），并标明 template_engine
+        std::fs::write(
+            env.rt.rules_file.clone(),
+            "templates:\n  - id: mail\n    name: 邮件\n    format: \"主题：{text}\"\n    engine: llm\n    prompt: 整理成简洁的邮件正文\n",
+        )
+        .unwrap();
+        env.rt.reload_rules();
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(h["templates"][0]["engine"], "llm");
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/text?mode=light&auto_send=0&template=mail",
+            Some(TOKEN),
+            &[],
+            &req(SAMPLE_RAW),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], format!("主题：{SAMPLE_CLEAN}"));
+        assert_eq!(v["template"], "mail");
+        assert_eq!(v["llm"]["status"], "fallback");
+        assert_eq!(v["llm"]["template_engine"], "llm");
+        cancel(v["id"].as_str().unwrap());
     }
 
     #[test]

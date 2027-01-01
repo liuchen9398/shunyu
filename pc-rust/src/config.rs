@@ -95,6 +95,10 @@ pub struct Config {
     pub keep_history: bool,
     pub warmup: bool,
     pub hotkey_enabled: bool,
+    pub llm_enabled: bool,
+    pub llm_model: String,
+    pub llm_threads: u32,
+    pub llm_timeout_ms: u32,
     pub max_audio_seconds: u32,
     pub max_audio_bytes: usize,
     pub rules: Value,
@@ -121,6 +125,10 @@ impl Default for Config {
             keep_history: true,
             warmup: true,
             hotkey_enabled: true,
+            llm_enabled: false,
+            llm_model: String::new(),
+            llm_threads: 4,
+            llm_timeout_ms: 9000,
             max_audio_seconds: 60,
             max_audio_bytes: 2 * 1024 * 1024,
             rules: json!({}),
@@ -209,6 +217,16 @@ impl Config {
         cfg.keep_history = j_bool(v, "keep_history", cfg.keep_history);
         cfg.warmup = j_bool(v, "warmup", cfg.warmup);
         cfg.hotkey_enabled = j_bool(v, "hotkey_enabled", cfg.hotkey_enabled);
+        cfg.llm_enabled = j_bool(v, "llm_enabled", cfg.llm_enabled);
+        if let Some(m) = obj.get("llm_model").and_then(j_str) {
+            cfg.llm_model = m.trim().to_string();
+        }
+        if let Some(t) = j_int(v, "llm_threads") {
+            cfg.llm_threads = t.clamp(1, 16) as u32;
+        }
+        if let Some(t) = j_int(v, "llm_timeout_ms") {
+            cfg.llm_timeout_ms = t.clamp(1500, 20000) as u32;
+        }
         if let Some(s) = j_int(v, "max_audio_seconds") {
             cfg.max_audio_seconds = s.clamp(1, 60) as u32;
         }
@@ -246,6 +264,12 @@ impl Config {
             self.default_mode = "light".to_string();
         }
         self.num_threads = self.num_threads.clamp(1, 16);
+        self.llm_model = self.llm_model.trim().to_string();
+        self.llm_threads = self.llm_threads.clamp(1, 16);
+        if self.llm_timeout_ms == 0 {
+            self.llm_timeout_ms = 9000;
+        }
+        self.llm_timeout_ms = self.llm_timeout_ms.clamp(1500, 20000);
         self.restore_delay_ms = self.restore_delay_ms.min(5000);
         self.max_audio_seconds = self.max_audio_seconds.clamp(1, 60);
         if self.max_audio_bytes < 1024 {

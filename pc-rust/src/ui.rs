@@ -3,6 +3,7 @@
 use crate::autostart;
 use crate::config::{self, Config, VERSION};
 use crate::diag::export_diagnostics;
+use crate::llm;
 use crate::rules::{self, DictItem};
 use crate::runtime::Runtime;
 use crate::store::{HistoryItem, now_ts};
@@ -47,6 +48,9 @@ struct SettingsForm {
     warmup: bool,
     hotkey_enabled: bool,
     autostart: bool,
+    llm_enabled: bool,
+    llm_model: String,
+    llm_threads: String,
 }
 
 impl SettingsForm {
@@ -71,6 +75,9 @@ impl SettingsForm {
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
             autostart: autostart::is_enabled(),
+            llm_enabled: cfg.llm_enabled,
+            llm_model: llm::resolve_model_id(cfg),
+            llm_threads: cfg.llm_threads.to_string(),
         }
     }
 
@@ -97,6 +104,9 @@ impl SettingsForm {
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
             autostart: autostart::is_enabled(),
+            llm_enabled: cfg.llm_enabled,
+            llm_model: llm::resolve_model_id(cfg),
+            llm_threads: cfg.llm_threads.to_string(),
         }
     }
 
@@ -122,6 +132,13 @@ impl SettingsForm {
             .ok()
             .filter(|t| (1..=16).contains(t))
             .ok_or("识别线程数需为 1–16 的整数")?;
+        let llm_threads: u32 = self
+            .llm_threads
+            .trim()
+            .parse()
+            .ok()
+            .filter(|t| (1..=16).contains(t))
+            .ok_or("润色线程数需为 1–16 的整数")?;
         let mut cfg = base.clone();
         cfg.host = self.hosts.get(self.host_idx).map(|(_, v)| v.clone()).unwrap_or_else(|| "0.0.0.0".to_string());
         cfg.port = port;
@@ -134,6 +151,9 @@ impl SettingsForm {
         cfg.num_threads = threads;
         cfg.warmup = self.warmup;
         cfg.hotkey_enabled = self.hotkey_enabled;
+        cfg.llm_enabled = self.llm_enabled;
+        cfg.llm_model = self.llm_model.trim().to_string();
+        cfg.llm_threads = llm_threads;
         Ok(cfg)
     }
 }
@@ -148,8 +168,16 @@ fn fmt_ts(ts: f64) -> String {
 }
 
 fn shell_open(path: &Path) {
+    shell_open_target(&path.to_string_lossy());
+}
+
+fn shell_open_target(target: &str) {
+    let target = target.trim();
+    if target.is_empty() {
+        return;
+    }
     let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let file: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             std::ptr::null_mut(),
@@ -160,6 +188,34 @@ fn shell_open(path: &Path) {
             windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         );
     }
+}
+
+/// 弹出系统文件选择框，返回选中的 GGUF 模型路径（取消返回 None）。
+fn pick_gguf_file(owner: isize) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = vec![0u16; 4096];
+    let filter: Vec<u16> = "GGUF 模型 (*.gguf)\0*.gguf\0所有文件 (*.*)\0*.*\0\0".encode_utf16().collect();
+    let title: Vec<u16> = "选择模型文件".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner as *mut core::ffi::c_void;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
 // ---------------------------------------------------------------- 通用控件
@@ -1262,6 +1318,78 @@ impl ShunyuApp {
                     if secondary_button(ui, pal, "词典与热词…").clicked() {
                         self.set_pane(Pane::Dictionary);
                     }
+                });
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "智能润色");
+                toggle_row(ui, pal, "启用本地模型润色", &mut self.settings.llm_enabled);
+                let cfg_now = self.rt.config();
+                let selected_id = if self.settings.llm_model.trim().is_empty() {
+                    llm::resolve_model_id(&cfg_now)
+                } else {
+                    self.settings.llm_model.trim().to_string()
+                };
+                let st = self.rt.llm.ui_status_for(&selected_id, self.settings.llm_enabled);
+                let selected_name = llm::find_model(&st.model_id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "—".to_string());
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("模型").color(pal.muted).size(13.5)));
+                    egui::ComboBox::from_id_salt("cfg_llm_model")
+                        .width(380.0)
+                        .selected_text(RichText::new(selected_name).color(pal.text))
+                        .show_ui(ui, |ui| {
+                            for spec in &llm::manifest().models {
+                                let label = format!("{}（{} MB）", spec.name, spec.size / 1_000_000);
+                                if ui.selectable_label(self.settings.llm_model == spec.id, label).clicked() {
+                                    self.settings.llm_model = spec.id.clone();
+                                }
+                            }
+                        });
+                });
+                let (state_text, state_color) = if st.verifying {
+                    ("校验中…".to_string(), pal.accent)
+                } else if st.loading {
+                    ("加载中…".to_string(), pal.accent)
+                } else if !st.last_error.is_empty() {
+                    (st.last_error.clone(), pal.amber)
+                } else if !st.verified {
+                    ("未下载".to_string(), pal.muted)
+                } else if !st.runtime_found {
+                    ("缺少运行环境".to_string(), pal.amber)
+                } else {
+                    ("已就绪".to_string(), pal.green)
+                };
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("状态").color(pal.muted).size(13.5)));
+                    ui.label(RichText::new(state_text).color(state_color).size(13.5));
+                });
+                let model_url = llm::find_model(&st.model_id).map(|s| s.page.clone()).unwrap_or_default();
+                let runtime_url = llm::manifest().runtime.zip_url.clone();
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_button(ui, pal, "打开下载页").clicked() {
+                        shell_open_target(&model_url);
+                    }
+                    if secondary_button(ui, pal, "选择模型文件").clicked() && !st.verifying && !st.loading {
+                        if let Some(path) = pick_gguf_file(self.hwnd) {
+                            let svc = self.rt.llm.clone();
+                            let model_id = st.model_id.clone();
+                            std::thread::spawn(move || svc.import_blocking(path, model_id));
+                        }
+                    }
+                    if secondary_button(ui, pal, "重新扫描").clicked() && !st.verifying {
+                        let svc = self.rt.llm.clone();
+                        std::thread::spawn(move || svc.rescan_blocking());
+                    }
+                    if !st.runtime_found && secondary_button(ui, pal, "运行环境下载页").clicked() {
+                        shell_open_target(&runtime_url);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("润色线程数").color(pal.muted).size(13.5)));
+                    ui.add(TextEdit::singleline(&mut self.settings.llm_threads).desired_width(52.0));
+                    ui.label(RichText::new("（1–16）").color(pal.muted).size(12.0));
                 });
             });
             ui.add_space(10.0);

@@ -44,7 +44,10 @@ const OTHER_SCRIPTS_PATTERN: &str = r"[\u{0590}-\u{08FF}\u{0900}-\u{0DFF}\u{0E00
 
 #[derive(Clone, Debug)]
 pub struct CleanResult {
+    /// 套用场景模板 format 之后的最终文本。
     pub text: String,
+    /// 套用模板之前的第一层整理结果（第二层本地模型润色的输入）。
+    pub base: String,
     pub raw: String,
     pub changes: BTreeMap<String, i64>,
     pub template: String,
@@ -590,11 +593,18 @@ pub fn clean_text(raw: &str, mode: &str, rules: &EngineRules, template: Option<&
     text = text.trim().to_string();
 
     if mode == "raw" {
+        let base = text.clone();
         let (out, used) = apply_template(&text, template, rules);
-        return CleanResult { text: out, raw: original_raw, changes, template: used };
+        return CleanResult { text: out, base, raw: original_raw, changes, template: used };
     }
     if text.is_empty() {
-        return CleanResult { text: String::new(), raw: original_raw, changes, template: String::new() };
+        return CleanResult {
+            text: String::new(),
+            base: String::new(),
+            raw: original_raw,
+            changes,
+            template: String::new(),
+        };
     }
 
     // 保护词占位
@@ -781,17 +791,24 @@ pub fn clean_text(raw: &str, mode: &str, rules: &EngineRules, template: Option<&
     // 步骤 6：长度保护 / 空保护
     let max_chars = rules.max_chars.max(1);
     if text.is_empty() && changes.get("commands").copied().unwrap_or(0) > 0 {
-        return CleanResult { text: String::new(), raw: original_raw, changes, template: String::new() };
+        return CleanResult {
+            text: String::new(),
+            base: String::new(),
+            raw: original_raw,
+            changes,
+            template: String::new(),
+        };
     }
     if text.is_empty() || char_len(&text) > max_chars {
         // 超长回退原文（压缩空白但不截断，避免长语音丢字）
         let fallback = re_sub(&original_raw, r"\s+", |_| " ".to_string()).0.trim().to_string();
         let (out, used) = apply_template(&fallback, template, rules);
         inc(&mut changes, "fallback", 1);
-        return CleanResult { text: out, raw: original_raw, changes, template: used };
+        return CleanResult { text: out, base: fallback, raw: original_raw, changes, template: used };
     }
-    let (out, used) = apply_template(&text, template, rules);
-    CleanResult { text: out, raw: original_raw, changes, template: used }
+    let base = text;
+    let (out, used) = apply_template(&base, template, rules);
+    CleanResult { text: out, base, raw: original_raw, changes, template: used }
 }
 
 #[cfg(test)]
@@ -929,15 +946,41 @@ mod tests {
         let eng = default_engine();
         let r = clean_text("明天开会", "light", &eng, Some("todo"));
         assert_eq!(r.text, "- [ ] 明天开会。");
+        assert_eq!(r.base, "明天开会。");
         assert_eq!(r.template, "todo");
         let r = clean_text("明天开会", "light", &eng, Some("email"));
         assert_eq!(r.text, "主题：明天开会。");
+        assert_eq!(r.base, "明天开会。");
         let r = clean_text("明天开会。", "raw", &eng, Some("quote"));
         assert_eq!(r.text, "> 明天开会。");
+        assert_eq!(r.base, "明天开会。");
         assert_eq!(r.template, "quote");
         let r = clean_text("明天开会", "light", &eng, Some("nope"));
         assert_eq!(r.text, "明天开会。");
         assert_eq!(r.template, "");
+    }
+
+    #[test]
+    fn template_engine_and_prompt_parse() {
+        let data = serde_json::json!({
+            "templates": [
+                {"id": "mail", "name": "邮件", "format": "{text}", "engine": "llm", "prompt": "整理成邮件"},
+                {"id": "todo", "format": "- [ ] {text}", "engine": "RULE"},
+                {"id": "raw", "format": "{text}", "engine": "unknown"}
+            ]
+        });
+        let eng = rules_from_json(&data);
+        assert_eq!(eng.templates[0].engine, "llm");
+        assert_eq!(eng.templates[0].prompt, "整理成邮件");
+        assert_eq!(eng.templates[1].engine, "rule");
+        assert_eq!(eng.templates[2].engine, "rule");
+        assert_eq!(eng.templates[2].prompt, "");
+        let r = clean_text("明天开会", "light", &eng, Some("mail"));
+        assert_eq!(r.text, "明天开会。");
+        assert_eq!(r.base, "明天开会。");
+        let r = clean_text("明天开会", "light", &eng, Some("todo"));
+        assert_eq!(r.text, "- [ ] 明天开会。");
+        assert_eq!(r.base, "明天开会。");
     }
 
     #[test]

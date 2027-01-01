@@ -3,6 +3,7 @@
 use crate::asr::{self, AsrEngine, AudioError, SherpaAsr, LONG_AUDIO_MAX_SECONDS};
 use crate::config::{self, Config, VERSION};
 use crate::inject;
+use crate::llm;
 use crate::rules::{self, EngineRules};
 use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
 use crate::text::clean_text;
@@ -80,6 +81,8 @@ pub struct Runtime {
     paused: AtomicBool,
     model: Mutex<ModelState>,
     model_cv: Condvar,
+    /// 第二层：本地极小模型润色（可选，默认关闭；不可用时回退第一层规则结果）。
+    pub llm: Arc<llm::LlmService>,
     pub server_state: Mutex<ServerState>,
 }
 
@@ -157,6 +160,7 @@ impl Runtime {
             ModelState { ready: false, loading: async_load, error: None, asr: None, load_ms: 0.0, warmup_ms: 0.0 }
         };
         let paused = config.paused;
+        let llm = Arc::new(llm::LlmService::new(data_dir.clone()));
         let rt = Arc::new(Self {
             config_file,
             data_dir,
@@ -171,6 +175,7 @@ impl Runtime {
             paused: AtomicBool::new(paused),
             model: Mutex::new(model),
             model_cv: Condvar::new(),
+            llm,
             server_state: Mutex::new(ServerState::default()),
         });
         if async_load {
@@ -292,7 +297,13 @@ impl Runtime {
         if old.keep_history != new_cfg.keep_history {
             self.history.lock().unwrap().set_keep(new_cfg.keep_history);
         }
+        self.llm.apply_config(&old, &new_cfg);
         Ok(new_cfg)
+    }
+
+    /// 退出前停止本地润色子进程（常驻 llama-server）。
+    pub fn shutdown(&self) {
+        self.llm.stop();
     }
 
     pub fn check_token(&self, token: &str) -> bool {
@@ -348,7 +359,7 @@ impl Runtime {
             .unwrap()
             .templates
             .iter()
-            .map(|t| json!({"id": t.id, "name": t.name}))
+            .map(|t| json!({"id": t.id, "name": t.name, "engine": t.engine}))
             .collect()
     }
 
@@ -478,6 +489,7 @@ impl Runtime {
             let st = self.model.lock().unwrap();
             (st.ready, st.error.clone())
         };
+        let llm_state = self.llm.health(&cfg);
         json!({
             "ok": true,
             "version": VERSION,
@@ -492,12 +504,65 @@ impl Runtime {
             "long_max_seconds": LONG_AUDIO_MAX_SECONDS,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
-            "features": ["text", "media", "long_audio", "edit_preview"],
+            "features": ["text", "media", "long_audio", "edit_preview", "llm_local"],
+            "llm": llm_state,
             "text_max_chars": TEXT_MAX_CHARS,
             "media_max_bytes": MEDIA_MAX_BYTES,
             "audio_max_bytes": AUDIO_MAX_BYTES,
             "templates": self.templates_public(),
         })
+    }
+
+    /// 第二层：本地极小模型润色（仅 light 模式、启用且有可用模型时）。
+    /// 任何缺失/超时/输出不合格都回退 `cleaned.text`（第一层结果）；`raw` 模式不调用。
+    fn apply_llm_layer(
+        &self,
+        cfg: &Config,
+        rules: &EngineRules,
+        cleaned: &crate::text::CleanResult,
+        mode: &str,
+        template: Option<&str>,
+    ) -> (String, Value, f64) {
+        if mode != "light" || !cfg.llm_enabled {
+            return (cleaned.text.clone(), json!({"used": false, "status": "disabled"}), 0.0);
+        }
+        let tpl = template.and_then(|tid| {
+            rules.templates.iter().find(|t| t.id == tid && t.format.contains("{text}"))
+        });
+        let engine = tpl.map(|t| t.engine.as_str()).unwrap_or("rule");
+        let prompt = if engine == "llm" {
+            tpl.and_then(|t| t.prompt.as_deref()).map(str::trim).filter(|p| !p.is_empty())
+        } else {
+            None
+        };
+        match self.llm.polish(cfg, &cleaned.base, prompt) {
+            Ok(p) => {
+                let text = match tpl {
+                    Some(t) => t.format.replace("{text}", &p.text),
+                    None => p.text.clone(),
+                };
+                if text.trim().is_empty() {
+                    return (
+                        cleaned.text.clone(),
+                        json!({"used": false, "status": "fallback", "reason": "output_invalid", "ms": Self::round1(p.ms)}),
+                        p.ms,
+                    );
+                }
+                let mut info = json!({"used": true, "status": "ok", "model": p.model_id, "ms": Self::round1(p.ms)});
+                if tpl.is_some() {
+                    info["template_engine"] = json!(engine);
+                }
+                (text, info, p.ms)
+            }
+            Err(e) => {
+                let status = if e.reason == "disabled" || e.reason == "no_model" { "disabled" } else { "fallback" };
+                let mut info = json!({"used": false, "status": status, "reason": e.reason, "ms": Self::round1(e.ms)});
+                if tpl.is_some() {
+                    info["template_engine"] = json!(engine);
+                }
+                (cleaned.text.clone(), info, e.ms)
+            }
+        }
     }
 
     fn remember_last(&self, text: &str) {
@@ -607,14 +672,16 @@ impl Runtime {
         };
         let t_after_asr = Instant::now();
         let rules = self.effective_rules();
+        let cfg = self.config();
         let cleaned = clean_text(&raw_text, mode, &rules, template);
-        let text = cleaned.text.clone();
         let clean_ms = t_after_asr.elapsed().as_secs_f64() * 1000.0;
+        let (text, llm_info, llm_ms) = self.apply_llm_layer(&cfg, &rules, &cleaned, mode, template);
         let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         let timings = json!({
             "audio_ms": Self::round1(duration_ms),
             "asr_ms": Self::round1(asr_ms_total),
             "clean_ms": Self::round2(clean_ms),
+            "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
             "segments": segment_count,
         });
@@ -674,6 +741,7 @@ impl Runtime {
             "segments": segment_count,
             "timings": timings,
             "changes": cleaned.changes,
+            "llm": llm_info,
         });
         if !cleaned.template.is_empty() {
             resp["template"] = json!(cleaned.template);
@@ -686,7 +754,7 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s segs={} asr={:.1}ms clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
+            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s segs={} asr={:.1}ms clean={:.2}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
             resp["id"].as_str().unwrap_or(""),
             mode,
             if cleaned.template.is_empty() { "-" } else { cleaned.template.as_str() },
@@ -695,6 +763,8 @@ impl Runtime {
             segment_count,
             asr_ms_total,
             clean_ms,
+            resp["llm"]["status"].as_str().unwrap_or("-"),
+            llm_ms,
             total_ms,
             sent,
             inject::get_foreground_title()
@@ -722,14 +792,17 @@ impl Runtime {
             Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
         };
         let t_start = Instant::now();
-        let (text, changes, used_template) = if mode == "light" {
-            let rules = self.effective_rules();
+        let rules = self.effective_rules();
+        let cfg = self.config();
+        let (text, changes, used_template, llm_info, llm_ms, clean_ms) = if mode == "light" {
             let cleaned = clean_text(&raw_text, "light", &rules, template);
-            (cleaned.text, cleaned.changes, cleaned.template)
+            let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+            let (text, llm_info, llm_ms) = self.apply_llm_layer(&cfg, &rules, &cleaned, "light", template);
+            (text, cleaned.changes, cleaned.template, llm_info, llm_ms, clean_ms)
         } else {
-            (raw_text.clone(), BTreeMap::new(), String::new())
+            let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+            (raw_text.clone(), BTreeMap::new(), String::new(), json!({"used": false, "status": "disabled"}), 0.0, clean_ms)
         };
-        let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         if text.is_empty() {
             return Err(ApiError::new(422, "empty_text", "没有可发送的文本"));
         }
@@ -774,6 +847,7 @@ impl Runtime {
         let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         let timings = json!({
             "clean_ms": Self::round2(clean_ms),
+            "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
         });
         let mut resp = json!({
@@ -786,6 +860,7 @@ impl Runtime {
             "sent": sent,
             "timings": timings,
             "changes": changes,
+            "llm": llm_info,
         });
         if !used_template.is_empty() {
             resp["template"] = json!(used_template);
@@ -798,13 +873,15 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[text] id={} mode={} tpl={} auto_send={} chars={} clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
+            "[text] id={} mode={} tpl={} auto_send={} chars={} clean={:.2}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
             resp["id"].as_str().unwrap_or(""),
             mode,
             if used_template.is_empty() { "-" } else { used_template.as_str() },
             auto_send,
             resp["text"].as_str().map(|s| s.chars().count()).unwrap_or(0),
             clean_ms,
+            resp["llm"]["status"].as_str().unwrap_or("-"),
+            llm_ms,
             total_ms,
             sent,
             inject::get_foreground_title()
