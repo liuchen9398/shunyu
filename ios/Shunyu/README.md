@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.6.0（build 5，体验版） |
+| 版本 | 0.7.0（build 6，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -62,6 +62,7 @@ ios/Shunyu/
 - **错误处理**：未连接、超时、401 配对失效、503 已暂停、409 忙、422 未识别/整理后为空等中文提示；可重试/重说或重新扫码
 - **文本投送（0.5.0）**：顶栏纸飞机按钮 → 发送页：输入/粘贴文本 → `POST /api/text?mode=raw&auto_send=1` 直达 PC；网络失败入离线队列并自动补发；`待发送 N 条` 状态
 - **图片 / 扫描 / OCR（0.6.0）**：发送页 `相册`（选图 → PNG → `POST /api/media?paste=1`）、`扫描`（系统文档扫描器，单页 PNG / 多页 PDF → `/api/media`）、`识别文字`（Vision 本地 OCR 中文/英文 → 填入发送框）；分享扩展（0.5.1/0.6.0）可从任意 App 分享文本/链接/图片/PDF 直达 PC
+- **可编辑预览与长语音（0.7.0）**：预览结果显示为可编辑文本框，点`发送`带编辑后文本提交 `/api/commit`（`text` 字段，历史同步为最终文本）；编辑时收起格栅与 PTT 区、发送/重说按钮保持在键盘上方。录音上限按电脑 `/api/health` 的 `long_max_seconds`（长语音最长 300 秒，旧电脑回退 `max_seconds`），超长语音由 PC 自动分段识别合并成一条成稿；`audio_too_large` 提示为 5 分钟
 - **历史**：最近 20 条（文本/时间/是否已发送/模式），点击复制，可清空，可在历史页关闭保留
 - **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、声音与触觉、保留历史记录、版本/型号
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
@@ -94,4 +95,4 @@ ios/Shunyu/
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“最近历史”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
 - 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0）
-- 当前未签名 IPA：0.6.0 build 5，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小与 SHA-256 见 `../../docs/0.6.0-验证记录.md`（旧 M2 IPA 为 0.3.0 build 2）
+- 当前未签名 IPA：0.7.0 build 6，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小、SHA-256 与云端构建号见 `../../docs/0.7.0-验证记录.md`
