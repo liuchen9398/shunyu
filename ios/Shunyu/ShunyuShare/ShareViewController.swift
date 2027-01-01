@@ -1,12 +1,12 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// 分享扩展：从任意 App 分享文本/链接 → 直接 POST /api/text 到已配对电脑；PC 不可达时写入共享离线队列。
+/// 分享扩展：从任意 App 分享文本/链接/图片/PDF 到已配对电脑；
+/// 文本在 PC 不可达时写入共享离线队列，图片/PDF 直接上传（失败显示提示）。
 final class ShareViewController: UIViewController {
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let cancelButton = UIButton(type: .system)
-    private var task: URLSessionDataTask?
     private var finished = false
 
     private let ivory = UIColor(red: 0xF0 / 255.0, green: 0xE8 / 255.0, blue: 0xD4 / 255.0, alpha: 1)
@@ -50,6 +50,14 @@ final class ShareViewController: UIViewController {
         extractPayload()
     }
 
+    private func makeClient() -> APIClient? {
+        guard let pairing = SharedStore.loadPairing() else {
+            fail("还没有配对电脑，请先扫描电脑二维码")
+            return nil
+        }
+        return APIClient(config: pairing, deviceId: SharedStore.deviceId())
+    }
+
     // MARK: - 提取分享内容
 
     private func extractPayload() {
@@ -58,6 +66,7 @@ final class ShareViewController: UIViewController {
             return
         }
         let providers = items.flatMap { $0.attachments ?? [] }
+
         if let p = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) {
             p.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] item, _ in
                 let text: String?
@@ -78,7 +87,7 @@ final class ShareViewController: UIViewController {
                         self.fail("没有可发送的文本")
                         return
                     }
-                    self.send(t)
+                    self.sendText(t)
                 }
             }
             return
@@ -99,7 +108,41 @@ final class ShareViewController: UIViewController {
                         self.fail("没有可发送的文本")
                         return
                     }
-                    self.send(t)
+                    self.sendText(t)
+                }
+            }
+            return
+        }
+        if let p = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }) {
+            p.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { [weak self] item, _ in
+                let image: UIImage?
+                if let img = item as? UIImage {
+                    image = img
+                } else if let data = item as? Data {
+                    image = UIImage(data: data)
+                } else if let url = item as? URL, let data = try? Data(contentsOf: url) {
+                    image = UIImage(data: data)
+                } else {
+                    image = nil
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard let image else {
+                        self.fail("没有可发送的文本")
+                        return
+                    }
+                    self.uploadImage(image)
+                }
+            }
+            return
+        }
+        let fileTypes = [UTType.pdf.identifier, UTType.fileURL.identifier, UTType.data.identifier]
+        if let p = providers.first(where: { pt in fileTypes.contains(where: { pt.hasItemConformingToTypeIdentifier($0) }) }),
+           let typeId = fileTypes.first(where: { p.hasItemConformingToTypeIdentifier($0) }) {
+            p.loadItem(forTypeIdentifier: typeId, options: nil) { [weak self] item, _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.handleFileItem(item, typeId: typeId)
                 }
             }
             return
@@ -107,76 +150,122 @@ final class ShareViewController: UIViewController {
         fail("没有可发送的文本")
     }
 
-    // MARK: - 发送
-
-    private func send(_ text: String) {
-        guard let pairing = SharedStore.loadPairing() else {
-            fail("还没有配对电脑，请先扫描电脑二维码")
-            return
+    private func handleFileItem(_ item: Any?, typeId: String) {
+        var data: Data?
+        var name = "file.pdf"
+        var isPdf = (typeId == UTType.pdf.identifier)
+        if let url = item as? URL {
+            name = url.lastPathComponent
+            if url.pathExtension.lowercased() == "pdf" {
+                isPdf = true
+            }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path), let size = attrs[.size] as? NSNumber, size.intValue > 20 * 1024 * 1024 {
+                fail("文件过大（上限 20 MB）")
+                return
+            }
+            data = try? Data(contentsOf: url)
+        } else if let d = item as? Data {
+            data = d
         }
-        guard let url = URL(string: "http://\(pairing.host):\(pairing.port)/api/text?mode=raw&auto_send=1") else {
-            fail("电脑地址无效，请重新扫码配对")
-            return
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 15
-        req.setValue(pairing.token, forHTTPHeaderField: "X-Pair-Token")
-        req.setValue(SharedStore.deviceId(), forHTTPHeaderField: "X-Device-Id")
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let rawName = UIDevice.current.name
-        let name = rawName.addingPercentEncoding(withAllowedCharacters: allowed) ?? "iPhone"
-        req.setValue(name, forHTTPHeaderField: "X-Device-Name")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let body = try? JSONSerialization.data(withJSONObject: ["text": text]) else {
+        guard let payload = data, !payload.isEmpty else {
             fail("没有可发送的文本")
             return
         }
-        req.httpBody = body
+        guard isPdf else {
+            fail("不支持的文件类型")
+            return
+        }
+        if payload.count > 20 * 1024 * 1024 {
+            fail("文件过大（上限 20 MB）")
+            return
+        }
+        guard let client = makeClient() else { return }
+        let filename = name.isEmpty ? "scan.pdf" : name
+        Task { @MainActor in
+            do {
+                _ = try await client.uploadMedia(data: payload, mime: "application/pdf", filename: filename, paste: false)
+                self.complete()
+            } catch {
+                self.fail(Self.describe(error))
+            }
+        }
+    }
 
-        task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let error = error {
-                    let ns = error as NSError
-                    if ns.domain == NSURLErrorDomain {
-                        SharedStore.appendOutbox(OutboxItem(id: UUID().uuidString, text: text, createdAt: Date()))
-                        self.finish(message: "已排队，连接电脑后自动发送", showCancel: false, delay: 1.2)
-                    } else {
-                        self.fail("网络错误：\(error.localizedDescription)")
-                    }
-                    return
-                }
-                guard let http = response as? HTTPURLResponse else {
-                    self.fail("电脑端没有返回有效响应")
-                    return
-                }
-                if (200..<300).contains(http.statusCode) {
-                    if let data, let res = try? JSONDecoder().decode(UtteranceResponse.self, from: data), res.ok != false {
-                        if res.sent == true {
-                            self.complete()
-                        } else {
-                            self.finish(message: res.message ?? "粘贴失败，请检查电脑焦点窗口", showCancel: true, delay: nil)
-                        }
-                    } else if let data, (try? JSONSerialization.jsonObject(with: data)) != nil {
-                        self.complete()
-                    } else {
-                        self.fail("电脑返回了无法识别的数据")
-                    }
-                    return
-                }
-                let err = data.flatMap { try? JSONDecoder().decode(ErrorBody.self, from: $0) }
-                if err?.error == "bad_token" {
-                    self.finish(message: "配对已失效，请重新扫码配对", showCancel: true, delay: nil)
-                } else if let message = err?.message, !message.isEmpty {
-                    self.finish(message: message, showCancel: true, delay: nil)
+    private static func pngData(from image: UIImage, maxDimension: CGFloat = 2000) -> Data? {
+        let w = image.size.width
+        let h = image.size.height
+        guard w > 0, h > 0 else { return nil }
+        let scale = min(1, maxDimension / max(w, h))
+        if scale >= 1 {
+            return image.pngData()
+        }
+        let target = CGSize(width: (w * scale).rounded(), height: (h * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.pngData()
+    }
+
+    private func uploadImage(_ image: UIImage) {
+        guard let png = Self.pngData(from: image) else {
+            fail("不支持的文件类型")
+            return
+        }
+        guard let client = makeClient() else { return }
+        Task { @MainActor in
+            do {
+                _ = try await client.uploadMedia(data: png, mime: "image/png", filename: "image.png", paste: true)
+                self.complete()
+            } catch {
+                self.fail(Self.describe(error))
+            }
+        }
+    }
+
+    // MARK: - 发送文本
+
+    private func sendText(_ text: String) {
+        guard let client = makeClient() else { return }
+        Task { @MainActor in
+            do {
+                let res = try await client.sendText(text: text, mode: "raw", autoSend: true)
+                if res.sent == true {
+                    self.complete()
                 } else {
-                    self.finish(message: "电脑端出错（HTTP \(http.statusCode)）", showCancel: true, delay: nil)
+                    self.finish(message: res.message ?? "粘贴失败，请检查电脑焦点窗口", showCancel: true, delay: nil)
+                }
+            } catch {
+                if let e = error as? ShunyuError, case .transport = e {
+                    SharedStore.appendOutbox(OutboxItem(id: UUID().uuidString, text: text, createdAt: Date()))
+                    self.finish(message: "已排队，连接电脑后自动发送", showCancel: false, delay: 1.2)
+                } else {
+                    self.fail(Self.describe(error))
                 }
             }
         }
-        task?.resume()
+    }
+
+    private static func describe(_ error: Error) -> String {
+        guard let e = error as? ShunyuError else {
+            return "出错了：\(error.localizedDescription)"
+        }
+        switch e {
+        case .transport(let message):
+            return message
+        case .decoding:
+            return "电脑返回了无法识别的数据"
+        case .http(let status, let code, let message):
+            if let message, !message.isEmpty { return message }
+            switch code {
+            case "bad_token": return "配对已失效，请重新扫码配对"
+            case "paused": return "电脑端已暂停接收"
+            case "busy": return "电脑正在处理上一条，请稍后重试"
+            default: return "电脑端出错（HTTP \(status)）"
+            }
+        }
     }
 
     // MARK: - 状态与结束
@@ -203,7 +292,6 @@ final class ShareViewController: UIViewController {
     private func complete() {
         guard !finished else { return }
         finished = true
-        task?.cancel()
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 

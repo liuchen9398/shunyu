@@ -93,6 +93,16 @@ struct UtteranceResponse: Decodable {
     let message: String?
 }
 
+struct MediaResponse: Decodable {
+    let ok: Bool?
+    let id: String?
+    let kind: String?
+    let name: String?
+    let path: String?
+    let size: Int?
+    let pasted: Bool?
+}
+
 struct CommitResponse: Decodable {
     let ok: Bool?
     let id: String?

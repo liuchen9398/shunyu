@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import SwiftUI
 import UIKit
+import Vision
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -67,9 +68,10 @@ final class AppModel: ObservableObject {
     // MARK: - 历史
     @Published var history: [HistoryItem] = []
 
-    // MARK: - 文本投送
+    // MARK: - 文本与媒体投送
     @Published var sendDraft = ""
     @Published var isSendingText = false
+    @Published var isSendingMedia = false
     @Published var outbox: [OutboxItem] = []
     var outboxCount: Int { outbox.count }
 
@@ -558,6 +560,126 @@ final class AppModel: ObservableObject {
             if sentAny {
                 self.haptic(.success)
                 self.showToast("已发送到电脑")
+            }
+        }
+    }
+
+    // MARK: - 图片 / 扫描 / OCR 投送
+
+    private func handleMediaError(_ error: Error) {
+        let kind = classify(error)
+        if kind == .network {
+            connected = false
+        } else if kind == .token {
+            connected = false
+            pairingInvalid = true
+        }
+        haptic(.error)
+        if kind == .token {
+            showToast("配对已失效，请重新扫码配对")
+        } else {
+            showToast(describe(error))
+        }
+    }
+
+    private func uploadMedia(data: Data, mime: String, filename: String, paste: Bool) {
+        guard !isSendingMedia else { return }
+        guard let client = makeClient() else {
+            showToast("还没有配对电脑，请重新扫码")
+            return
+        }
+        isSendingMedia = true
+        haptic(.light)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSendingMedia = false }
+            do {
+                _ = try await client.uploadMedia(data: data, mime: mime, filename: filename, paste: paste)
+                self.connected = true
+                self.haptic(.success)
+                self.showToast("已发送到电脑")
+            } catch {
+                self.handleMediaError(error)
+            }
+        }
+    }
+
+    private func resizedPngData(_ image: UIImage, maxDimension: CGFloat = 2000) -> Data? {
+        let w = image.size.width
+        let h = image.size.height
+        guard w > 0, h > 0 else { return nil }
+        let scale = min(1, maxDimension / max(w, h))
+        if scale >= 1 {
+            return image.pngData()
+        }
+        let target = CGSize(width: (w * scale).rounded(), height: (h * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.pngData()
+    }
+
+    func sendImage(_ image: UIImage) {
+        guard let png = resizedPngData(image) else { return }
+        uploadMedia(data: png, mime: "image/png", filename: "image.png", paste: true)
+    }
+
+    private func makeScanPdf(_ images: [UIImage]) -> Data? {
+        let pageRect = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)
+        let format = UIGraphicsPDFRendererFormat()
+        let renderer = UIGraphicsPDFRenderer(bounds: pageRect, format: format)
+        return renderer.pdfData { ctx in
+            for image in images {
+                ctx.beginPage()
+                let w = image.size.width
+                let h = image.size.height
+                guard w > 0, h > 0 else { continue }
+                let scale = min(pageRect.width / w, pageRect.height / h)
+                let size = CGSize(width: w * scale, height: h * scale)
+                let origin = CGPoint(x: (pageRect.width - size.width) / 2, y: (pageRect.height - size.height) / 2)
+                image.draw(in: CGRect(origin: origin, size: size))
+            }
+        }
+    }
+
+    func sendScan(_ images: [UIImage]) {
+        guard !images.isEmpty else { return }
+        if images.count == 1 {
+            sendImage(images[0])
+            return
+        }
+        guard let pdf = makeScanPdf(images) else { return }
+        uploadMedia(data: pdf, mime: "application/pdf", filename: "scan.pdf", paste: false)
+    }
+
+    func recognizeText(from image: UIImage) {
+        guard let cg = image.cgImage else { return }
+        haptic(.light)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            request.usesLanguageCorrection = true
+            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+            try? handler.perform([request])
+            var lines: [String] = []
+            for obs in (request.results ?? []) {
+                if let top = obs.topCandidates(1).first {
+                    lines.append(top.string)
+                }
+            }
+            let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if text.isEmpty {
+                    self.showToast("没有可发送的文本")
+                } else {
+                    self.sendDraft = text
+                    self.haptic(.success)
+                }
             }
         }
     }

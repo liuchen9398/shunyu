@@ -159,6 +159,47 @@ async fn text(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct MediaQuery {
+    paste: Option<String>,
+}
+
+fn header_percent_decoded(headers: &HeaderMap, name: &str) -> String {
+    let raw = header_str(headers, name).trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    percent_encoding::percent_decode_str(raw).decode_utf8_lossy().to_string()
+}
+
+async fn media(
+    State(rt): State<Arc<Runtime>>,
+    q: Result<Query<MediaQuery>, QueryRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    if rt.paused() {
+        return err(503, "paused", "电脑端已暂停接收");
+    }
+    let q = match q {
+        Ok(Query(q)) => q,
+        Err(_) => MediaQuery::default(),
+    };
+    let paste = match q.paste.unwrap_or_default().trim().to_lowercase().as_str() {
+        "0" | "false" | "no" => false,
+        _ => true,
+    };
+    let ct = header_str(&headers, "content-type").to_string();
+    let name = header_percent_decoded(&headers, "x-file-name");
+    match rt.process_media(&ct, &name, paste, &body) {
+        Ok(v) => json_resp(200, v),
+        Err(e) => api_err(e),
+    }
+}
+
 async fn commit(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(e) = auth(&rt, &headers) {
         return e;
@@ -203,6 +244,7 @@ pub fn build_router(runtime: Arc<Runtime>) -> Router {
         .route("/api/health", get(health))
         .route("/api/utterance", post(utterance))
         .route("/api/text", post(text))
+        .route("/api/media", post(media))
         .route("/api/commit", post(commit))
         .route("/api/cancel", post(cancel))
         .fallback(fallback)
@@ -354,7 +396,10 @@ mod tests {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
         req.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        req.push_str("Content-Type: application/json\r\n\r\n");
+        if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+            req.push_str("Content-Type: application/json\r\n");
+        }
+        req.push_str("\r\n");
         stream.write_all(req.as_bytes()).unwrap();
         stream.write_all(body).unwrap();
         let mut buf = Vec::new();
@@ -391,9 +436,10 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.5."));
-        assert_eq!(v["features"], json!(["text"]));
+        assert!(v["version"].as_str().unwrap().starts_with("0.6."));
+        assert_eq!(v["features"], json!(["text", "media"]));
         assert_eq!(v["text_max_chars"], 10000);
+        assert_eq!(v["media_max_bytes"], 20 * 1024 * 1024);
         let devs = env.rt.device_list();
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].id, "dev-abc");
@@ -630,6 +676,104 @@ mod tests {
         let env = start_env();
         let res = env.rt.repaste_last();
         assert_eq!(res["status"], "empty");
+    }
+
+    #[test]
+    fn media_saves_files_and_errors() {
+        let env = start_env();
+        let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
+
+        // 鉴权
+        let (st, v) = j(env.port, "POST", "/api/media", None, &[("Content-Type", "image/png")], b"x");
+        assert_eq!(st, 401);
+        assert_eq!(v["error"], "bad_token");
+
+        // 空数据
+        let (st, v) = j(env.port, "POST", "/api/media", Some(TOKEN), &[("Content-Type", "image/png")], b"");
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "invalid_media");
+        assert_eq!(v["message"], "未收到文件数据");
+
+        // 不支持的类型
+        let (st, v) = j(env.port, "POST", "/api/media", Some(TOKEN), &[("Content-Type", "text/plain")], b"hello");
+        assert_eq!(st, 415);
+        assert_eq!(v["error"], "unsupported_media_type");
+        assert_eq!(v["message"], "不支持的文件类型");
+
+        // PDF：保存到收件目录，文件名清洗，不写剪贴板
+        let name = enc("../../报告 2026.pdf");
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/media?paste=1",
+            Some(TOKEN),
+            &[("Content-Type", "application/pdf"), ("X-File-Name", name.as_str())],
+            b"%PDF-1.4 fake",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["kind"], "pdf");
+        assert_eq!(v["name"], "报告 2026.pdf");
+        assert_eq!(v["pasted"], false);
+        assert!(v["id"].as_str().unwrap().starts_with("m_"));
+        let inbox = env.dir.join("inbox");
+        let path = std::path::PathBuf::from(v["path"].as_str().unwrap());
+        assert_eq!(path.parent().unwrap(), inbox.as_path());
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4 fake");
+
+        // 重名自动编号
+        let (st, v2) = j(
+            env.port,
+            "POST",
+            "/api/media",
+            Some(TOKEN),
+            &[("Content-Type", "application/pdf"), ("X-File-Name", name.as_str())],
+            b"%PDF-1.4 fake 2",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v2["name"], "报告 2026-1.pdf");
+
+        // PNG：有效图保存成功（dry_run 下不写剪贴板）
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let img_name = enc("截图.png");
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/media",
+            Some(TOKEN),
+            &[("Content-Type", "image/png"), ("X-File-Name", img_name.as_str())],
+            &png,
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["kind"], "image");
+        assert_eq!(v["name"], "截图.png");
+        assert_eq!(v["pasted"], false);
+        assert_eq!(std::fs::read(v["path"].as_str().unwrap()).unwrap(), png);
+
+        // 超大
+        let big = vec![0u8; crate::runtime::MEDIA_MAX_BYTES + 1];
+        let (st, v) = j(env.port, "POST", "/api/media", Some(TOKEN), &[("Content-Type", "image/png")], &big);
+        assert_eq!(st, 413);
+        assert_eq!(v["error"], "media_too_large");
+        assert_eq!(v["message"], "文件过大（上限 20 MB）");
+
+        // 暂停
+        env.rt.set_paused(true);
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/media",
+            Some(TOKEN),
+            &[("Content-Type", "application/pdf")],
+            b"%PDF",
+        );
+        assert_eq!(st, 503);
+        assert_eq!(v["error"], "paused");
+        env.rt.set_paused(false);
     }
 
     #[test]

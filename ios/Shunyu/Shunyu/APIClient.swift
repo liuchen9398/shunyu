@@ -24,7 +24,8 @@ struct APIClient {
         method: String = "GET",
         contentType: String? = nil,
         body: Data? = nil,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        fileName: String? = nil
     ) throws -> URLRequest {
         guard let base = URL(string: "http://\(config.host):\(config.port)"),
               let url = URL(string: path, relativeTo: base)?.absoluteURL else {
@@ -39,6 +40,9 @@ struct APIClient {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let contentType {
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        if let fileName {
+            req.setValue(fileName, forHTTPHeaderField: "X-File-Name")
         }
         req.httpBody = body
         return req
@@ -114,6 +118,19 @@ struct APIClient {
         let (data, http) = try await send(req)
         try checkOK(data, http)
         guard let res = try? JSONDecoder().decode(UtteranceResponse.self, from: data) else {
+            throw ShunyuError.decoding
+        }
+        return res
+    }
+
+    func uploadMedia(data: Data, mime: String, filename: String, paste: Bool) async throws -> MediaResponse {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encName = filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? "file"
+        let path = "/api/media?paste=\(paste ? "1" : "0")"
+        let req = try makeRequest(path: path, method: "POST", contentType: mime, body: data, timeout: 30, fileName: encName)
+        let (resp, http) = try await send(req)
+        try checkOK(resp, http)
+        guard let res = try? JSONDecoder().decode(MediaResponse.self, from: resp) else {
             throw ShunyuError.decoding
         }
         return res

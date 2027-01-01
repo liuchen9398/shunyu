@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const PENDING_TTL: f64 = 120.0;
 /// 手机文本投送的长度上限（字符）。
 pub const TEXT_MAX_CHARS: usize = 10_000;
+/// 手机图片/文件投送的大小上限（字节）。
+pub const MEDIA_MAX_BYTES: usize = 20 * 1024 * 1024;
 
 struct Pending {
     text: String,
@@ -89,6 +91,48 @@ fn load_effective_rules(rules_file: &Path, inline: &Value) -> EngineRules {
         rules::apply_rules_json(&mut engine, inline, true);
     }
     engine
+}
+
+fn sanitize_media_name(raw: &str, kind: &str, ext: &str) -> String {
+    let base = raw.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
+    let stem_raw = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+    let cleaned: String = stem_raw
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' || c == '(' || c == ')' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut stem: String = cleaned.trim().trim_matches('.').trim().chars().take(60).collect();
+    if stem.is_empty() {
+        stem = if kind == "image" { "image".to_string() } else { "file".to_string() };
+    }
+    format!("{stem}.{ext}")
+}
+
+fn unique_inbox_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s, e),
+        None => (name, ""),
+    };
+    for i in 1..10_000 {
+        let candidate = if ext.is_empty() {
+            dir.join(format!("{stem}-{i}"))
+        } else {
+            dir.join(format!("{stem}-{i}.{ext}"))
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(name)
 }
 
 impl Runtime {
@@ -445,8 +489,9 @@ impl Runtime {
             "max_seconds": cfg.max_audio_seconds,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
-            "features": ["text"],
+            "features": ["text", "media"],
             "text_max_chars": TEXT_MAX_CHARS,
+            "media_max_bytes": MEDIA_MAX_BYTES,
             "templates": self.templates_public(),
         })
     }
@@ -730,6 +775,73 @@ impl Runtime {
             inject::get_foreground_title()
         );
         Ok(resp)
+    }
+
+    /// 手机图片/文件投送：只接受 PNG 与 PDF（≤20 MB），保存到 `%APPDATA%\shunyu\inbox`；
+    /// 图片且 `paste=true` 时写入剪贴板（CF_DIB）供直接 Ctrl+V，不恢复旧剪贴板。
+    pub fn process_media(
+        &self,
+        content_type: &str,
+        file_name_raw: &str,
+        paste: bool,
+        body: &[u8],
+    ) -> Result<Value, ApiError> {
+        let ct = content_type.split(';').next().unwrap_or("").trim().to_lowercase();
+        let (kind, ext) = match ct.as_str() {
+            "image/png" => ("image", "png"),
+            "application/pdf" => ("pdf", "pdf"),
+            _ => return Err(ApiError::new(415, "unsupported_media_type", "不支持的文件类型")),
+        };
+        if body.is_empty() {
+            return Err(ApiError::new(422, "invalid_media", "未收到文件数据"));
+        }
+        if body.len() > MEDIA_MAX_BYTES {
+            return Err(ApiError::new(
+                413,
+                "media_too_large",
+                format!("文件过大（上限 {} MB）", MEDIA_MAX_BYTES / (1024 * 1024)),
+            ));
+        }
+        let inbox = self.data_dir.join("inbox");
+        if let Err(e) = std::fs::create_dir_all(&inbox) {
+            log::error!(target: "shunyu", "[media] 创建收件目录失败: {e}");
+            return Err(ApiError::new(500, "save_failed", "保存文件失败"));
+        }
+        let base = sanitize_media_name(file_name_raw, kind, ext);
+        let target = unique_inbox_path(&inbox, &base);
+        if let Err(e) = std::fs::write(&target, body) {
+            log::error!(target: "shunyu", "[media] 保存失败 {}: {e}", target.display());
+            return Err(ApiError::new(500, "save_failed", "保存文件失败"));
+        }
+        let final_name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or(base);
+        let mut pasted = false;
+        if paste && kind == "image" && !self.config.read().unwrap().dry_run {
+            pasted = inject::set_clipboard_image_png(body);
+        }
+        let uid = format!(
+            "m_{}_{}",
+            Local::now().format("%Y%m%d_%H%M%S"),
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        );
+        log::info!(
+            target: "shunyu",
+            "[media] id={} kind={} name={} bytes={} pasted={} | fg={:?}",
+            uid,
+            kind,
+            final_name,
+            body.len(),
+            pasted,
+            inject::get_foreground_title()
+        );
+        Ok(json!({
+            "ok": true,
+            "id": uid,
+            "kind": kind,
+            "name": final_name,
+            "path": target.to_string_lossy(),
+            "size": body.len(),
+            "pasted": pasted,
+        }))
     }
 
     pub fn process_commit(&self, id: &str) -> Result<Value, ApiError> {

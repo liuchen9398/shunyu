@@ -1,9 +1,18 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
 struct SendView: View {
     @EnvironmentObject var model: AppModel
     @FocusState private var editorFocused: Bool
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var pickerMode: PickerMode = .image
+    @State private var showPicker = false
+    @State private var showScanner = false
+
+    private enum PickerMode { case image, ocr }
+
+    private var busy: Bool { model.isSendingText || model.isSendingMedia }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -16,9 +25,36 @@ struct SendView: View {
                     .foregroundStyle(Palette.ivory)
                     .tint(Palette.amber)
                     .font(.cn(16, .medium))
-                    .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 300)
+                    .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 270)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    pickerMode = .image
+                    showPicker = true
+                } label: {
+                    GhostActionLabel(title: "相册", icon: "photo.on.rectangle", width: nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+
+                Button {
+                    showScanner = true
+                } label: {
+                    GhostActionLabel(title: "扫描", icon: "doc.viewfinder", width: nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+
+                Button {
+                    pickerMode = .ocr
+                    showPicker = true
+                } label: {
+                    GhostActionLabel(title: "识别文字", icon: "text.viewfinder", width: nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
             }
             HStack(spacing: 10) {
                 Button {
@@ -27,7 +63,7 @@ struct SendView: View {
                     GhostActionLabel(title: "粘贴", icon: "doc.on.clipboard", width: 112)
                 }
                 .buttonStyle(.plain)
-                .disabled(model.isSendingText)
+                .disabled(busy)
 
                 Button {
                     model.sendDraftText()
@@ -39,7 +75,7 @@ struct SendView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(model.isSendingText || model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.isSendingText || model.isSendingMedia || model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if model.outboxCount > 0 {
                 Text("待发送 \(model.outboxCount) 条")
@@ -55,6 +91,19 @@ struct SendView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 editorFocused = true
             }
+        }
+        .photosPicker(isPresented: $showPicker, selection: $pickerItem, matching: .images)
+        .onChange(of: pickerItem) { _, item in
+            handlePicked(item)
+        }
+        .fullScreenCover(isPresented: $showScanner) {
+            DocumentScannerView { images in
+                showScanner = false
+                if !images.isEmpty {
+                    model.sendScan(images)
+                }
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -90,5 +139,20 @@ struct SendView: View {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
         model.sendDraft = text
         editorFocused = true
+    }
+
+    private func handlePicked(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        pickerItem = nil
+        let mode = pickerMode
+        let target = model
+        Task { @MainActor in
+            guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else { return }
+            if mode == .image {
+                target.sendImage(image)
+            } else {
+                target.recognizeText(from: image)
+            }
+        }
     }
 }

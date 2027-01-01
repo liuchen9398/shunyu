@@ -191,6 +191,74 @@ pub fn set_clipboard_text(text: &str) -> bool {
     false
 }
 
+/// 把 PNG 图片写入剪贴板（CF_DIB，32 位 BI_RGB）。不恢复旧剪贴板，留给用户直接 Ctrl+V。
+pub fn set_clipboard_image_png(png: &[u8]) -> bool {
+    let Ok(img) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else {
+        return false;
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || w > 20_000 || h > 20_000 {
+        return false;
+    }
+    let header_size = 40usize;
+    let pixel_bytes = (w as usize) * (h as usize) * 4;
+    let mut buf = vec![0u8; header_size + pixel_bytes];
+    buf[0..4].copy_from_slice(&(40u32).to_le_bytes());
+    buf[4..8].copy_from_slice(&(w as i32).to_le_bytes());
+    buf[8..12].copy_from_slice(&(h as i32).to_le_bytes());
+    buf[12..14].copy_from_slice(&(1u16).to_le_bytes());
+    buf[14..16].copy_from_slice(&(32u16).to_le_bytes());
+    buf[16..20].copy_from_slice(&(0u32).to_le_bytes());
+    buf[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    let raw = rgba.as_raw();
+    let row_bytes = (w as usize) * 4;
+    for y in 0..h as usize {
+        let src_row = (h as usize - 1 - y) * row_bytes;
+        let dst_row = header_size + y * row_bytes;
+        for x in 0..w as usize {
+            let s = src_row + x * 4;
+            let d = dst_row + x * 4;
+            buf[d] = raw[s + 2];
+            buf[d + 1] = raw[s + 1];
+            buf[d + 2] = raw[s];
+            buf[d + 3] = raw[s + 3];
+        }
+    }
+    const CF_DIB: u32 = 8;
+    for _ in 0..8 {
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                let ok = (|| -> bool {
+                    EmptyClipboard();
+                    let hmem = GlobalAlloc(GMEM_MOVEABLE, buf.len());
+                    if hmem.is_null() {
+                        return false;
+                    }
+                    let ptr = GlobalLock(hmem);
+                    if ptr.is_null() {
+                        GlobalFree(hmem);
+                        return false;
+                    }
+                    std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr as *mut u8, buf.len());
+                    GlobalUnlock(hmem);
+                    if SetClipboardData(CF_DIB, hmem).is_null() {
+                        GlobalFree(hmem);
+                        return false;
+                    }
+                    true
+                })();
+                CloseClipboard();
+                if ok {
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
 fn key_event(vk: u16, scan: u16, flags: u32) -> INPUT {
     let mut inp: INPUT = unsafe { std::mem::zeroed() };
     inp.r#type = INPUT_KEYBOARD;
