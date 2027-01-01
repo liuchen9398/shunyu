@@ -749,7 +749,8 @@ pub fn clean_text(raw: &str, mode: &str, rules: &EngineRules, template: Option<&
         let (t, n) = re_remove(&text, r"[，,、；;：:]+\s*(?=[。！？.!?])");
         text = t;
         inc(&mut changes, "punct_norm", n);
-        text = re_sub(&text, r"([。.！!？?])\1{2,}", |caps| {
+        // 连续相同句末/问叹标点折叠为一个（“。。” → “。”、“???” → “?”）
+        text = re_sub(&text, r"([。.！!？?])\1+", |caps| {
             caps.get(1).map(|g| g.as_str().to_string()).unwrap_or_default()
         })
         .0;
@@ -979,7 +980,7 @@ mod tests {
         assert_eq!(clean("今天天气不错。今天天气不错。我们走吧。", "light"), "今天天气不错。我们走吧。");
         assert_eq!(clean("明天见，,。", "light"), "明天见。");
         assert_eq!(clean("你好，。世界", "light"), "你好。世界。");
-        assert_eq!(clean("好的。。", "light"), "好的。。");
+        assert_eq!(clean("好的。。", "light"), "好的。");
     }
 
     #[test]
