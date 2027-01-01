@@ -5,7 +5,7 @@ use crate::config::{self, Config, VERSION};
 use crate::inbox::{InboxItem, InboxStore};
 use crate::inject;
 use crate::llm;
-use crate::notify::ReceiveEvent;
+use crate::notify::{ReceiveEvent, ReceiveKind};
 use crate::online;
 use crate::rules::{self, EngineRules};
 use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
@@ -29,6 +29,8 @@ pub const AUDIO_MAX_BYTES: usize = 12 * 1024 * 1024;
 struct Pending {
     text: String,
     ts: f64,
+    /// 来源类型（语音 / 文本）：待发送内容在真正提交成功后按原类型发提醒。
+    kind: ReceiveKind,
 }
 
 /// 三层整理（light 模式）的结果与状态。
@@ -528,13 +530,13 @@ impl Runtime {
 
     // ------------------------------------------------------------ 待发送
 
-    fn add_pending(&self, uid: &str, text: &str) {
+    fn add_pending(&self, uid: &str, text: &str, kind: ReceiveKind) {
         let mut p = self.pending.lock().unwrap();
-        p.insert(uid.to_string(), Pending { text: text.to_string(), ts: now_ts() });
+        p.insert(uid.to_string(), Pending { text: text.to_string(), ts: now_ts(), kind });
     }
 
-    fn pop_pending_text(&self, uid: &str) -> Option<String> {
-        self.pending.lock().unwrap().remove(uid).map(|p| p.text)
+    fn pop_pending(&self, uid: &str) -> Option<Pending> {
+        self.pending.lock().unwrap().remove(uid)
     }
 
     fn gc_pending(&self) {
@@ -915,7 +917,7 @@ impl Runtime {
             if sent {
                 self.history.lock().unwrap().add(&uid, &text, mode, true);
             } else {
-                self.add_pending(&uid, &text);
+                self.add_pending(&uid, &text, ReceiveKind::Voice);
                 self.history.lock().unwrap().add(&uid, &text, mode, false);
                 let detail = info
                     .get("detail")
@@ -934,12 +936,11 @@ impl Runtime {
             }
             inject_info = Some(info);
         } else {
-            self.add_pending(&uid, &text);
+            self.add_pending(&uid, &text, ReceiveKind::Voice);
             self.history.lock().unwrap().add(&uid, &text, mode, false);
         }
         self.gc_pending();
 
-        let notice = ReceiveEvent::voice(&text);
         let mut resp = json!({
             "ok": true,
             "id": uid,
@@ -982,7 +983,9 @@ impl Runtime {
             sent,
             inject::get_foreground_title()
         );
-        self.emit_received(notice);
+        if sent {
+            self.emit_received(ReceiveEvent::voice(&text));
+        }
         Ok(resp)
     }
 
@@ -1046,7 +1049,7 @@ impl Runtime {
             if sent {
                 self.history.lock().unwrap().add(&uid, &text, mode, true);
             } else {
-                self.add_pending(&uid, &text);
+                self.add_pending(&uid, &text, ReceiveKind::Text);
                 self.history.lock().unwrap().add(&uid, &text, mode, false);
                 let detail = info
                     .get("detail")
@@ -1065,7 +1068,7 @@ impl Runtime {
             }
             inject_info = Some(info);
         } else {
-            self.add_pending(&uid, &text);
+            self.add_pending(&uid, &text, ReceiveKind::Text);
             self.history.lock().unwrap().add(&uid, &text, mode, false);
         }
         self.gc_pending();
@@ -1076,7 +1079,6 @@ impl Runtime {
             "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
         });
-        let notice = ReceiveEvent::text(&text);
         let mut resp = json!({
             "ok": true,
             "id": uid,
@@ -1116,7 +1118,9 @@ impl Runtime {
             sent,
             inject::get_foreground_title()
         );
-        self.emit_received(notice);
+        if sent {
+            self.emit_received(ReceiveEvent::text(&text));
+        }
         Ok(resp)
     }
 
@@ -1218,18 +1222,19 @@ impl Runtime {
             Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
         };
         self.gc_pending();
-        let Some(original) = self.pop_pending_text(id) else {
+        let Some(pending) = self.pop_pending(id) else {
             return Err(ApiError::new(410, "expired", "待发送内容已过期或不存在"));
         };
+        let kind = pending.kind;
         let was_edited = edited_trim.is_some();
-        let text = edited_trim.unwrap_or(original);
+        let text = edited_trim.unwrap_or(pending.text);
         self.remember_last(&text);
         let info = self.do_inject(&text);
         let sent = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
         if sent {
             self.history.lock().unwrap().mark_sent(id, true);
         } else {
-            self.add_pending(id, &text);
+            self.add_pending(id, &text, kind);
         }
         // 历史记录保留用户最终发送的文本（原文或编辑后文本）
         self.history.lock().unwrap().update_text(id, &text);
@@ -1252,11 +1257,18 @@ impl Runtime {
             was_edited,
             info.get("method").and_then(|v| v.as_str()).unwrap_or("")
         );
+        if sent {
+            let notice = match kind {
+                ReceiveKind::Voice => ReceiveEvent::voice(&text),
+                _ => ReceiveEvent::text(&text),
+            };
+            self.emit_received(notice);
+        }
         Ok(resp)
     }
 
     pub fn process_cancel(&self, id: &str) -> Value {
-        let found = self.pop_pending_text(id).is_some();
+        let found = self.pop_pending(id).is_some();
         self.history.lock().unwrap().remove(id);
         json!({"ok": true, "id": id, "cancelled": true, "found": found})
     }

@@ -571,6 +571,89 @@ mod tests {
     }
 
     #[test]
+    fn notice_only_after_real_send() {
+        use crate::notify::{ReceiveEvent, ReceiveKind};
+        let env = start_env();
+        let notices: Arc<std::sync::Mutex<Vec<ReceiveEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        env.rt.set_receive_listener(move |ev| sink.lock().unwrap().push(ev));
+
+        // 预览确认（语音）：识别完成只暂存，不提醒
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], false);
+        assert!(notices.lock().unwrap().is_empty());
+
+        // 点击发送、真正注入成功后才提醒
+        let uid = v["id"].as_str().unwrap().to_string();
+        let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        {
+            let got = notices.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].kind, ReceiveKind::Voice);
+            assert_eq!(got[0].detail, SAMPLE_CLEAN);
+        }
+        notices.lock().unwrap().clear();
+
+        // 直发成功：提醒一次
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=1", Some(TOKEN), &[], &test_wav());
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        {
+            let got = notices.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].kind, ReceiveKind::Voice);
+        }
+        notices.lock().unwrap().clear();
+
+        // 预览确认（文本）：识别不提醒；提交成功按文本类型提醒
+        let (st, v) = j(env.port, "POST", "/api/text?mode=raw&auto_send=0", Some(TOKEN), &[], &serde_json::to_vec(&json!({"text": "今天下午三点开会"})).unwrap());
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], false);
+        assert!(notices.lock().unwrap().is_empty());
+        let uid = v["id"].as_str().unwrap().to_string();
+        let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        {
+            let got = notices.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].kind, ReceiveKind::Text);
+            assert_eq!(got[0].detail, "今天下午三点开会");
+        }
+        notices.lock().unwrap().clear();
+
+        // 编辑后提交：仍按原来源提醒，摘要用最终发送的文本
+        let (st, v) = j(env.port, "POST", "/api/text?mode=raw&auto_send=0", Some(TOKEN), &[], &serde_json::to_vec(&json!({"text": "原文"})).unwrap());
+        assert_eq!(st, 200);
+        let uid = v["id"].as_str().unwrap().to_string();
+        let req = serde_json::to_vec(&json!({"id": uid, "text": "改后文本"})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        {
+            let got = notices.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].kind, ReceiveKind::Text);
+            assert_eq!(got[0].detail, "改后文本");
+        }
+        notices.lock().unwrap().clear();
+
+        // 取消待发送：不提醒
+        let (st, v) = j(env.port, "POST", "/api/text?mode=raw&auto_send=0", Some(TOKEN), &[], &serde_json::to_vec(&json!({"text": "不要发"})).unwrap());
+        assert_eq!(st, 200);
+        let uid = v["id"].as_str().unwrap().to_string();
+        let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
+        let (st, _) = j(env.port, "POST", "/api/cancel", Some(TOKEN), &[], &req);
+        assert_eq!(st, 200);
+        assert!(notices.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn auto_send_empty_and_cancel() {
         let env = start_env();
         let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=1", Some(TOKEN), &[], &test_wav());
