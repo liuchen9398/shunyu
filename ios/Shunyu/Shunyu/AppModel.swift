@@ -529,6 +529,16 @@ final class AppModel: ObservableObject {
         showToast("历史已清空")
     }
 
+    /// 单条删除手机端记录（仅本机历史，不影响电脑端记录）。
+    func deleteHistory(id: String) {
+        guard keepHistory, history.contains(where: { $0.id == id }) else { return }
+        withAnimation(Motion.state) {
+            history.removeAll { $0.id == id }
+        }
+        persistHistory()
+        showToast("已删除")
+    }
+
     // MARK: - 文本投送
 
     private func persistOutbox() {

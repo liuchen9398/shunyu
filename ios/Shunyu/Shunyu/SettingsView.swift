@@ -202,7 +202,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         VStack(spacing: 0) {
-            plainRow(title: "版本", value: "0.10.1 · 体验版")
+            plainRow(title: "版本", value: "0.10.2 · 体验版")
             divider
             plainRow(title: "型号", value: "SHUNYU SY-01")
         }

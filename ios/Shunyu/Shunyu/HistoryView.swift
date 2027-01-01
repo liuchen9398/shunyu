@@ -86,50 +86,76 @@ struct HistoryView: View {
     }
 
     private func historyCard(_ item: HistoryItem) -> some View {
-        Button {
-            UIPasteboard.general.string = item.text
-            model.showToast("已复制到剪贴板")
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(item.sent ? "✓ 已发送" : "… 预览")
-                        .font(.tech(10, .semibold))
-                        .tracking(0.5)
-                        .foregroundStyle(item.sent ? Palette.green : Palette.amberHi)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill((item.sent ? Palette.green : Palette.amber).opacity(0.10)))
-                        .overlay(Capsule().stroke((item.sent ? Palette.green : Palette.amber).opacity(0.35), lineWidth: 1))
-                    Text(item.mode == "raw" ? "原样" : "轻整理")
-                        .font(.cn(10.5, .medium))
-                        .foregroundStyle(Palette.muted)
-                    Spacer()
-                    Text(Self.dateFormatter.string(from: item.date))
-                        .font(.tech(10.5, .medium))
-                        .foregroundStyle(Palette.muted)
-                }
-                Text(item.text)
-                    .font(.cn(15, .medium))
-                    .lineSpacing(4)
-                    .foregroundStyle(Palette.ivory)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(item.sent ? "✓ 已发送" : "… 预览")
+                    .font(.tech(10, .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(item.sent ? Palette.green : Palette.amberHi)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill((item.sent ? Palette.green : Palette.amber).opacity(0.10)))
+                    .overlay(Capsule().stroke((item.sent ? Palette.green : Palette.amber).opacity(0.35), lineWidth: 1))
+                Text(item.mode == "raw" ? "原样" : "轻整理")
+                    .font(.cn(10.5, .medium))
+                    .foregroundStyle(Palette.muted)
+                Spacer()
+                Text(Self.dateFormatter.string(from: item.date))
+                    .font(.tech(10.5, .medium))
+                    .foregroundStyle(Palette.muted)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(hex: 0xfaf3e2).opacity(0.10), Color(hex: 0xfaf3e2).opacity(0.03), Color.black.opacity(0.14)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line, lineWidth: 1))
+            HStack(alignment: .bottom, spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = item.text
+                    model.showToast("已复制到剪贴板")
+                } label: {
+                    Text(item.text)
+                        .font(.cn(15, .medium))
+                        .lineSpacing(4)
+                        .foregroundStyle(Palette.ivory)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle(scale: 0.99))
+
+                Button(role: .destructive) {
+                    model.deleteHistory(id: item.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.red)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Palette.red.opacity(0.10)))
+                        .overlay(Circle().stroke(Palette.red.opacity(0.32), lineWidth: 1))
+                        .padding(5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle(scale: 0.92))
+                .accessibilityLabel("删除")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.985))
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(hex: 0xfaf3e2).opacity(0.10), Color(hex: 0xfaf3e2).opacity(0.03), Color.black.opacity(0.14)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        )
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line, lineWidth: 1))
+        .contextMenu {
+            Button(role: .destructive) {
+                model.deleteHistory(id: item.id)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 
     private var clearButton: some View {
