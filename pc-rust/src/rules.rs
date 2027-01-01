@@ -19,8 +19,16 @@ pub struct Template {
     pub format: String,
 }
 
+/// 自定义正则替换（`replacements`）：pattern 用 fancy-regex 语法，replacement 支持 `$1` 捕获组。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementItem {
+    pub pattern: String,
+    pub replacement: String,
+}
+
 pub const DEFAULT_FILLERS: &[&str] = &[
-    "嗯", "呃", "额", "啊", "哦", "哎", "唉", "就是说", "然后那个", "你知道吧", "怎么说呢", "然后",
+    "嗯", "呃", "额", "啊", "哦", "哎", "唉", "就是说", "也就是说", "等于说", "然后那个", "你知道吧",
+    "怎么说呢", "然后", "那什么", "反正就是",
 ];
 
 #[derive(Clone, Debug)]
@@ -32,10 +40,12 @@ pub struct EngineRules {
     pub command_map: Vec<(String, String)>,
     pub protect_words: Vec<String>,
     pub dictionary: Vec<DictItem>,
+    pub replacements: Vec<ReplacementItem>,
     pub templates: Vec<Template>,
     pub punctuation_enabled: bool,
     pub add_final_period: bool,
     pub space_between_cjk_and_ascii: bool,
+    pub structured_enabled: bool,
     pub strip_emoji: bool,
     pub strip_other_scripts: bool,
     pub max_chars: usize,
@@ -54,13 +64,15 @@ impl Default for EngineRules {
             ],
             protect_words: Vec::new(),
             dictionary: Vec::new(),
+            replacements: Vec::new(),
             templates: Vec::new(),
             punctuation_enabled: true,
             add_final_period: true,
             space_between_cjk_and_ascii: true,
+            structured_enabled: true,
             strip_emoji: true,
             strip_other_scripts: true,
-            max_chars: 500,
+            max_chars: 3000,
         }
     }
 }
@@ -80,10 +92,14 @@ fillers:
   - 哎
   - 唉
   - 就是说
+  - 也就是说
+  - 等于说
   - 然后那个
   - 你知道吧
   - 怎么说呢
   - 然后
+  - 那什么
+  - 反正就是
 
 # 保护词：这些片段不会被去填充词 / 重复合并误改
 protect_words:
@@ -103,6 +119,14 @@ dictionary: []
 #    to: ChatGPT
 #  - from: 讯飞
 #    to: 讯飞
+
+# 轻结构化：口述“第一/第二”“首先/其次/最后”“1. 2. 3.”自动分行编号（false 关闭）
+structured: true
+
+# 自定义正则替换（可留空）：pattern 用 fancy-regex 语法，replacement 支持 $1 捕获组
+replacements: []
+#  - pattern: "方案\\s*(\\d+)"
+#    replacement: "方案 $1"
 
 # 场景模板：手机端选择后，套用在整理完成的文本外层（{text} 为整理后的文本）
 templates:
@@ -127,7 +151,7 @@ punctuation:
 
 strip_emoji: true                 # 去掉表情符号
 strip_other_scripts: true         # 去掉识别异常产生的其他语种文字（僧伽罗/泰/阿拉伯等）
-max_chars: 500                    # 超过该字数时回退原文
+max_chars: 3000                   # 超过该字数时回退原文（不截断）
 "#;
 
 pub const TEMPLATES_YAML_BLOCK: &str = r#"
@@ -222,6 +246,29 @@ pub fn apply_rules_json(base: &mut EngineRules, data: &Value, append_protect: bo
             }
         }
         base.dictionary = items;
+    }
+    if let Some(r) = obj.get("replacements") {
+        if let Some(arr) = r.as_array() {
+            let mut items = Vec::new();
+            for it in arr {
+                if let Some(o) = it.as_object() {
+                    let pattern = o.get("pattern").and_then(|x| x.as_str()).unwrap_or("").trim();
+                    if pattern.is_empty() || fancy_regex::Regex::new(pattern).is_err() {
+                        continue;
+                    }
+                    let replacement = o.get("replacement").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    items.push(ReplacementItem { pattern: pattern.to_string(), replacement });
+                }
+            }
+            base.replacements = items;
+        } else if let Some(b) = r.as_bool() {
+            if !b {
+                base.replacements.clear();
+            }
+        }
+    }
+    if let Some(b) = obj.get("structured").and_then(|x| x.as_bool()) {
+        base.structured_enabled = b;
     }
     if let Some(t) = obj.get("templates").and_then(|v| v.as_array()) {
         let mut tpls = Vec::new();
@@ -382,11 +429,34 @@ pub fn upgrade_rules_file(path: &Path) -> bool {
         new_text = format!("{}\n{}", new_text.trim_end(), TEMPLATES_YAML_BLOCK);
         changed = true;
     }
+    if !obj.contains_key("replacements") {
+        new_text = format!(
+            "{}\n\n# 自定义正则替换（可留空）：pattern 用 fancy-regex 语法，replacement 支持 $1 捕获组\nreplacements: []\n",
+            new_text.trim_end()
+        );
+        changed = true;
+    }
+    // 0.7.0：旧默认 max_chars=500 提升为 3000（用户自定义的其他值保留）
+    let old_max = obj.get("max_chars").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_u64().map(|u| u as i64))
+            .or_else(|| v.as_f64().map(|f| f as i64))
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    });
+    if old_max == Some(500) {
+        if let Ok(re) = regex::Regex::new(r"(?m)^(\s*max_chars:\s*)500(\s*(?:#.*)?)$") {
+            let replaced = re.replace(&new_text, "${1}3000${2}").to_string();
+            if replaced != new_text {
+                new_text = replaced;
+                changed = true;
+            }
+        }
+    }
     if !changed {
         return false;
     }
     let valid = parse_yaml_json(&new_text)
-        .map(|v| v.is_object() && v.get("templates").is_some())
+        .map(|v| v.is_object() && v.get("templates").is_some() && v.get("replacements").is_some())
         .unwrap_or(false);
     if !valid {
         return false;

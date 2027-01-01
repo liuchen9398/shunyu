@@ -68,6 +68,7 @@ struct HealthInfo: Decodable {
     let pc_name: String?
     let paused: Bool?
     let max_seconds: Int?
+    let long_max_seconds: Int?
     let default_mode: String?
     let features: [String]?
     let text_max_chars: Int?

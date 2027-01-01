@@ -96,8 +96,12 @@ async fn utterance(
     if body.is_empty() {
         return err(422, "invalid_audio", "未收到音频数据");
     }
-    if body.len() > cfg.max_audio_bytes {
-        return err(413, "audio_too_large", &format!("音频文件过大（上限 {} 字节）", cfg.max_audio_bytes));
+    if body.len() > crate::runtime::AUDIO_MAX_BYTES {
+        return err(
+            413,
+            "audio_too_large",
+            &format!("音频文件过大（上限 {} 字节）", crate::runtime::AUDIO_MAX_BYTES),
+        );
     }
 
     if !rt.model_ready() {
@@ -207,14 +211,20 @@ async fn commit(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes)
     if rt.paused() {
         return err(503, "paused", "电脑端已暂停接收");
     }
-    let id = match serde_json::from_slice::<Value>(&body)
-        .ok()
+    let payload = serde_json::from_slice::<Value>(&body).ok();
+    let id = match payload
+        .as_ref()
         .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
     {
         Some(id) => id,
         None => return err(422, "invalid_json", "请求内容缺少 id"),
     };
-    match rt.process_commit(&id) {
+    let edited = payload
+        .as_ref()
+        .and_then(|v| v.get("text"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+    match rt.process_commit(&id, edited.as_deref()) {
         Ok(v) => json_resp(200, v),
         Err(e) => api_err(e),
     }
@@ -327,12 +337,17 @@ mod tests {
     struct FakeAsr {
         text: std::sync::Mutex<String>,
         exc: std::sync::Mutex<Option<String>>,
+        /// 预设队列：长语音逐段识别时按顺序返回不同文本（为空则用 text）。
+        outputs: std::sync::Mutex<std::collections::VecDeque<String>>,
     }
 
     impl AsrEngine for FakeAsr {
         fn transcribe(&self, _wav: &[u8], _max_seconds: u32) -> Result<AsrResult, AudioError> {
             if let Some(e) = self.exc.lock().unwrap().clone() {
                 return Err(AudioError(e));
+            }
+            if let Some(t) = self.outputs.lock().unwrap().pop_front() {
+                return Ok(AsrResult { text: t, duration_ms: 1500.0, asr_ms: 42.0 });
             }
             Ok(AsrResult { text: self.text.lock().unwrap().clone(), duration_ms: 1500.0, asr_ms: 42.0 })
         }
@@ -368,7 +383,11 @@ mod tests {
         };
         let cfg_path = dir.join("config.json");
         crate::config::save_config(&cfg, &cfg_path).unwrap();
-        let fake = Arc::new(FakeAsr { text: std::sync::Mutex::new(SAMPLE_RAW.to_string()), exc: std::sync::Mutex::new(None) });
+        let fake = Arc::new(FakeAsr {
+            text: std::sync::Mutex::new(SAMPLE_RAW.to_string()),
+            exc: std::sync::Mutex::new(None),
+            outputs: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        });
         let rt = Runtime::new(cfg, cfg_path, dir.clone(), Some(fake.clone()), false);
         let tokio_rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -436,10 +455,13 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.6."));
-        assert_eq!(v["features"], json!(["text", "media"]));
+        assert!(v["version"].as_str().unwrap().starts_with("0.7."));
+        assert_eq!(v["features"], json!(["text", "media", "long_audio", "edit_preview"]));
         assert_eq!(v["text_max_chars"], 10000);
         assert_eq!(v["media_max_bytes"], 20 * 1024 * 1024);
+        assert_eq!(v["long_max_seconds"], 300);
+        assert_eq!(v["audio_max_bytes"], 12 * 1024 * 1024);
+        assert_eq!(v["max_seconds"], 60);
         let devs = env.rt.device_list();
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].id, "dev-abc");
@@ -527,13 +549,8 @@ mod tests {
         assert_eq!(v["error"], "invalid_audio");
         *env.fake.exc.lock().unwrap() = None;
 
-        // 过大：max_audio_bytes 临时改小
-        {
-            let mut cfg = env.rt.config();
-            cfg.max_audio_bytes = 1024;
-            env.rt.apply_config(cfg).unwrap();
-        }
-        let big = vec![b'x'; 1025];
+        // 过大：超过长语音字节上限（12 MB）
+        let big = vec![b'x'; crate::runtime::AUDIO_MAX_BYTES + 1];
         let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &big);
         assert_eq!(st, 413);
         assert_eq!(v["error"], "audio_too_large");
@@ -676,6 +693,120 @@ mod tests {
         let env = start_env();
         let res = env.rt.repaste_last();
         assert_eq!(res["status"], "empty");
+    }
+
+    #[test]
+    fn commit_with_edited_text() {
+        let env = start_env();
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        assert_eq!(st, 200);
+        let uid = v["id"].as_str().unwrap().to_string();
+        assert_eq!(env.rt.history_list()[0].text, SAMPLE_CLEAN);
+
+        // 编辑后提交：首尾空白裁剪、内部换行保留；历史/最近一条都更新为编辑后文本
+        let creq = serde_json::to_vec(&json!({"id": uid, "text": "  我改过的内容\n第二行  "})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &creq);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        assert_eq!(v["text"], "我改过的内容\n第二行");
+        let hist = env.rt.history_list();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].text, "我改过的内容\n第二行");
+        assert!(hist[0].sent);
+        // 重贴最近一条用过编辑后文本（dry_run 返回 ok）
+        assert_eq!(env.rt.repaste_last()["status"], "ok");
+
+        // 编辑为空 → 422，不清掉待发送；随后仍可用原文提交
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let uid2 = v["id"].as_str().unwrap().to_string();
+        let empty = serde_json::to_vec(&json!({"id": uid2, "text": "  \n "})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &empty);
+        assert_eq!(st, 422);
+        assert_eq!(v["error"], "empty_text");
+        assert_eq!(v["message"], "没有可发送的文本");
+        let plain = serde_json::to_vec(&json!({"id": uid2})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &plain);
+        assert_eq!(st, 200);
+        assert_eq!(v["sent"], true);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(env.rt.history_list()[0].text, SAMPLE_CLEAN);
+
+        // 编辑超长 → 413；过期 id → 410
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let uid3 = v["id"].as_str().unwrap().to_string();
+        let big = "a".repeat(10001);
+        let bigreq = serde_json::to_vec(&json!({"id": uid3, "text": big})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &bigreq);
+        assert_eq!(st, 413);
+        assert_eq!(v["error"], "text_too_large");
+        let cancel = serde_json::to_vec(&json!({"id": uid3})).unwrap();
+        let (st, _) = j(env.port, "POST", "/api/cancel", Some(TOKEN), &[], &cancel);
+        assert_eq!(st, 200);
+        let expired = serde_json::to_vec(&json!({"id": "nope", "text": "x"})).unwrap();
+        let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &expired);
+        assert_eq!(st, 410);
+        assert_eq!(v["error"], "expired");
+    }
+
+    fn wav_from_samples(samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut v = Vec::with_capacity(44 + samples.len() * 2);
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(36 + data_len).to_le_bytes());
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&16000u32.to_le_bytes());
+        v.extend_from_slice(&32000u32.to_le_bytes());
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data_len.to_le_bytes());
+        for s in samples {
+            v.extend_from_slice(&s.to_le_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn long_audio_segments_merge_single_history() {
+        let env = start_env();
+        // 61 秒无静音 WAV（>60 秒触发分段）：硬切 28 + 28 + 5 = 3 段
+        let samples = vec![1000i16; 61 * 16000];
+        let wav = wav_from_samples(&samples);
+        {
+            let mut q = env.fake.outputs.lock().unwrap();
+            q.push_back("今天先确认需求。".to_string());
+            q.push_back("然后整理成文档。".to_string());
+            q.push_back("最后发给同事。".to_string());
+        }
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &wav);
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["segments"], 3);
+        assert_eq!(v["timings"]["segments"], 3);
+        assert_eq!(v["raw_text"], "今天先确认需求。然后整理成文档。最后发给同事。");
+        // 三段合并成一篇后统一轻整理（句首填充词「然后」被去掉）
+        let expected = "今天先确认需求。整理成文档。最后发给同事。";
+        assert_eq!(v["text"], expected);
+        // PC 历史只有一条、id 前缀 u_
+        let hist = env.rt.history_list();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].text, expected);
+        assert!(v["id"].as_str().unwrap().starts_with("u_"));
+        // 短语音（1 秒）保持单段
+        let short = wav_from_samples(&vec![1000i16; 16000]);
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &short);
+        assert_eq!(st, 200);
+        assert_eq!(v["segments"], 1);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+
+        // 300 秒整的 WAV 大小不超过请求体上限（允许 5 分钟口述）
+        let samples300 = vec![0i16; 300 * 16000];
+        let wav300 = wav_from_samples(&samples300);
+        assert!(wav300.len() <= crate::runtime::AUDIO_MAX_BYTES);
     }
 
     #[test]

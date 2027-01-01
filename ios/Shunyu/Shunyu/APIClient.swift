@@ -101,7 +101,7 @@ struct APIClient {
                 path += "&template=\(enc)"
             }
         }
-        let req = try makeRequest(path: path, method: "POST", contentType: "audio/wav", body: wav, timeout: 40)
+        let req = try makeRequest(path: path, method: "POST", contentType: "audio/wav", body: wav, timeout: 120)
         let (data, http) = try await send(req)
         try checkOK(data, http)
         guard let res = try? JSONDecoder().decode(UtteranceResponse.self, from: data) else {
@@ -136,8 +136,12 @@ struct APIClient {
         return res
     }
 
-    func commit(id: String) async throws -> CommitResponse {
-        let body = try JSONSerialization.data(withJSONObject: ["id": id])
+    func commit(id: String, text: String? = nil) async throws -> CommitResponse {
+        var payload: [String: Any] = ["id": id]
+        if let text {
+            payload["text"] = text
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
         let req = try makeRequest(path: "/api/commit", method: "POST", contentType: "application/json", body: body, timeout: 10)
         let (data, http) = try await send(req)
         try checkOK(data, http)

@@ -1,6 +1,6 @@
 //! 共享运行时：配置/规则/历史/设备/待发送队列/模型加载/暂停/注入/协议处理。
 
-use crate::asr::{AsrEngine, AudioError, SherpaAsr};
+use crate::asr::{self, AsrEngine, AudioError, SherpaAsr, LONG_AUDIO_MAX_SECONDS};
 use crate::config::{self, Config, VERSION};
 use crate::inject;
 use crate::rules::{self, EngineRules};
@@ -19,6 +19,8 @@ pub const PENDING_TTL: f64 = 120.0;
 pub const TEXT_MAX_CHARS: usize = 10_000;
 /// 手机图片/文件投送的大小上限（字节）。
 pub const MEDIA_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 语音请求体大小上限：300 秒 16kHz/16bit 单声道 WAV 约 9.6 MB，留 12 MB 余量。
+pub const AUDIO_MAX_BYTES: usize = 12 * 1024 * 1024;
 
 struct Pending {
     text: String,
@@ -487,11 +489,13 @@ impl Runtime {
             "paused": self.paused(),
             "pc_name": cfg.pc_name,
             "max_seconds": cfg.max_audio_seconds,
+            "long_max_seconds": LONG_AUDIO_MAX_SECONDS,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
-            "features": ["text", "media"],
+            "features": ["text", "media", "long_audio", "edit_preview"],
             "text_max_chars": TEXT_MAX_CHARS,
             "media_max_bytes": MEDIA_MAX_BYTES,
+            "audio_max_bytes": AUDIO_MAX_BYTES,
             "templates": self.templates_public(),
         })
     }
@@ -549,15 +553,14 @@ impl Runtime {
         template: Option<&str>,
         body: &[u8],
     ) -> Result<Value, ApiError> {
-        let cfg = self.config.read().unwrap().clone();
         if body.is_empty() {
             return Err(ApiError::new(422, "invalid_audio", "未收到音频数据"));
         }
-        if body.len() > cfg.max_audio_bytes {
+        if body.len() > AUDIO_MAX_BYTES {
             return Err(ApiError::new(
                 413,
                 "audio_too_large",
-                format!("音频文件过大（上限 {} 字节）", cfg.max_audio_bytes),
+                format!("音频文件过大（上限 {} 字节）", AUDIO_MAX_BYTES),
             ));
         }
         let _guard = match self.process_lock.try_lock() {
@@ -568,22 +571,52 @@ impl Runtime {
             return Err(ApiError::new(503, "model_failed", "电脑端语音模型不可用，请查看电脑端日志"));
         };
         let t_start = Instant::now();
-        let asr_res = match asr.transcribe(body, cfg.max_audio_seconds) {
-            Ok(r) => r,
+        let (samples, duration_ms) = match asr::parse_wav(body, LONG_AUDIO_MAX_SECONDS) {
+            Ok(v) => v,
             Err(AudioError(msg)) => return Err(ApiError::new(422, "invalid_audio", msg)),
         };
+        // 长语音（>60 秒）：按静音切成 ≤28 秒的段逐段识别，再按序合并后统一走一次规则整理；
+        // 短语音保持单段识别，行为不变。整条语音只生成一条历史记录。
+        let mut segment_count = 1usize;
+        let (raw_text, asr_ms_total) = if duration_ms > asr::SEGMENT_TRIGGER_MS {
+            let segs = asr::split_segments(&samples);
+            let mut parts: Vec<(String, f64)> = Vec::new();
+            let mut total_asr = 0.0f64;
+            for seg in &segs {
+                let slice = &samples[seg.start.min(samples.len())..seg.end.min(samples.len())];
+                if slice.is_empty() {
+                    continue;
+                }
+                let wav = asr::encode_wav(slice, 16_000);
+                let secs = ((slice.len() as f64 / 16_000.0).ceil() as u32).max(2) + 1;
+                match asr.transcribe(&wav, secs) {
+                    Ok(r) => {
+                        total_asr += r.asr_ms;
+                        parts.push((r.text.trim().to_string(), seg.gap_ms));
+                    }
+                    Err(AudioError(msg)) => return Err(ApiError::new(422, "invalid_audio", msg)),
+                }
+            }
+            segment_count = segs.len().max(1);
+            (asr::merge_segment_texts(&parts).trim().to_string(), total_asr)
+        } else {
+            match asr.transcribe(body, LONG_AUDIO_MAX_SECONDS) {
+                Ok(r) => (r.text.trim().to_string(), r.asr_ms),
+                Err(AudioError(msg)) => return Err(ApiError::new(422, "invalid_audio", msg)),
+            }
+        };
         let t_after_asr = Instant::now();
-        let raw_text = asr_res.text.trim().to_string();
         let rules = self.effective_rules();
         let cleaned = clean_text(&raw_text, mode, &rules, template);
         let text = cleaned.text.clone();
         let clean_ms = t_after_asr.elapsed().as_secs_f64() * 1000.0;
         let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         let timings = json!({
-            "audio_ms": Self::round1(asr_res.duration_ms),
-            "asr_ms": Self::round1(asr_res.asr_ms),
+            "audio_ms": Self::round1(duration_ms),
+            "asr_ms": Self::round1(asr_ms_total),
             "clean_ms": Self::round2(clean_ms),
             "total_ms": Self::round1(total_ms),
+            "segments": segment_count,
         });
         if raw_text.is_empty() || text.is_empty() {
             let msg = if raw_text.is_empty() { "未识别到有效语音" } else { "整理后没有可发送的文本，请重说" };
@@ -638,6 +671,7 @@ impl Runtime {
             "mode": mode,
             "auto_send": auto_send,
             "sent": sent,
+            "segments": segment_count,
             "timings": timings,
             "changes": cleaned.changes,
         });
@@ -652,13 +686,14 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s asr={:.1}ms clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
+            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s segs={} asr={:.1}ms clean={:.2}ms total={:.1}ms sent={} | fg={:?}",
             resp["id"].as_str().unwrap_or(""),
             mode,
             if cleaned.template.is_empty() { "-" } else { cleaned.template.as_str() },
             auto_send,
-            asr_res.duration_ms / 1000.0,
-            asr_res.asr_ms,
+            duration_ms / 1000.0,
+            segment_count,
+            asr_ms_total,
             clean_ms,
             total_ms,
             sent,
@@ -844,15 +879,33 @@ impl Runtime {
         }))
     }
 
-    pub fn process_commit(&self, id: &str) -> Result<Value, ApiError> {
+    /// 提交待发送文本；`edited` 为手机预览里编辑后的文本（可选，缺省用原文）。
+    /// 编辑后文本会更新待发送内容、历史记录与“重贴最近一条”；旧请求（不带 text）行为不变。
+    pub fn process_commit(&self, id: &str, edited: Option<&str>) -> Result<Value, ApiError> {
+        let edited_trim: Option<String> = match edited {
+            Some(t) => {
+                let t = t.trim();
+                if t.is_empty() {
+                    return Err(ApiError::new(422, "empty_text", "没有可发送的文本"));
+                }
+                if t.chars().count() > TEXT_MAX_CHARS {
+                    return Err(ApiError::new(413, "text_too_large", format!("文本过长，上限 {TEXT_MAX_CHARS} 字")));
+                }
+                Some(t.to_string())
+            }
+            None => None,
+        };
         let _guard = match self.process_lock.try_lock() {
             Ok(g) => g,
             Err(_) => return Err(ApiError::new(409, "busy", "电脑正在处理上一条，请稍后重试")),
         };
         self.gc_pending();
-        let Some(text) = self.pop_pending_text(id) else {
+        let Some(original) = self.pop_pending_text(id) else {
             return Err(ApiError::new(410, "expired", "待发送内容已过期或不存在"));
         };
+        let was_edited = edited_trim.is_some();
+        let text = edited_trim.unwrap_or(original);
+        self.remember_last(&text);
         let info = self.do_inject(&text);
         let sent = info.get("ok").and_then(|v| v.as_bool()) == Some(true);
         if sent {
@@ -860,8 +913,10 @@ impl Runtime {
         } else {
             self.add_pending(id, &text);
         }
+        // 历史记录保留用户最终发送的文本（原文或编辑后文本）
+        self.history.lock().unwrap().update_text(id, &text);
         let mut resp = json!({
-            "ok": true, "id": id, "sent": sent, "inject": Self::public_inject(&info)
+            "ok": true, "id": id, "sent": sent, "text": text, "inject": Self::public_inject(&info)
         });
         if !sent {
             let detail = info
@@ -873,9 +928,10 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[commit] id={} sent={} method={}",
+            "[commit] id={} sent={} edited={} method={}",
             id,
             sent,
+            was_edited,
             info.get("method").and_then(|v| v.as_str()).unwrap_or("")
         );
         Ok(resp)

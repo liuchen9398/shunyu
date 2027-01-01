@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     @Published var currentText = ""
     @Published var resultMode = "light"
     @Published var isCommitting = false
+    /// 单次录音时长上限（秒）：来自电脑端 /api/health 的 long_max_seconds（长语音 300 秒；旧电脑回退 max_seconds）。
+    @Published var recordLimit: TimeInterval = 60
     @Published var errorMessage: String?
     @Published var errorKind: ErrorKind = .none
     @Published var toast = ""
@@ -277,6 +279,11 @@ final class AppModel: ObservableObject {
                 } else {
                     pcName = cfg.name
                 }
+                if let long = info.long_max_seconds, long > 0 {
+                    recordLimit = TimeInterval(min(max(long, 10), 900))
+                } else if let m = info.max_seconds, m > 0 {
+                    recordLimit = TimeInterval(min(max(m, 10), 900))
+                }
                 if let list = info.templates {
                     templates = list
                     if !template.isEmpty && !list.contains(where: { $0.id == template }) {
@@ -436,10 +443,11 @@ final class AppModel: ObservableObject {
         persistHistory()
     }
 
-    private func historyMarkSent(id: String) {
+    private func historyMarkSent(id: String, text: String) {
         guard keepHistory else { return }
         var items = history
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].text = text
         items[idx].sent = true
         history = items
         persistHistory()
@@ -819,6 +827,8 @@ final class AppModel: ObservableObject {
 
     func commitPending() {
         guard let id = pendingId, phase == .preview, !isCommitting else { return }
+        let edited = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !edited.isEmpty else { return }
         isCommitting = true
         errorMessage = nil
         haptic(.light)
@@ -830,15 +840,16 @@ final class AppModel: ObservableObject {
                 return
             }
             do {
-                let res = try await client.commit(id: id)
+                let res = try await client.commit(id: id, text: edited)
                 if res.ok != false && res.sent == true {
+                    self.currentText = edited
                     self.pendingId = nil
                     self.errorMessage = nil
                     self.errorKind = .none
                     self.errorRetry = .none
                     self.phase = .sent
                     self.connected = true
-                    if let uid = self.resultUid { self.historyMarkSent(id: uid) }
+                    if let uid = self.resultUid { self.historyMarkSent(id: uid, text: edited) }
                     self.haptic(.success)
                     self.scheduleSentReset()
                     self.updateIdleTimer()
@@ -1010,7 +1021,7 @@ final class AppModel: ObservableObject {
             case "busy": return "电脑正在处理上一条，请稍后重试"
             case "empty_text": return "未识别到有效语音，请再说一次"
             case "invalid_audio": return "音频无效，请重说"
-            case "audio_too_large": return "录音太长，请控制在 60 秒以内"
+            case "audio_too_large": return "录音太长，请控制在 5 分钟以内"
             case "expired": return "待发送内容已过期，请重说"
             default: return "电脑端出错（HTTP \(status)）"
             }
@@ -1107,7 +1118,7 @@ final class AppModel: ObservableObject {
         let norm = max(0, min(1, (db + 50) / 50))
         level = Float(max(0.1, norm))
         elapsed = Date().timeIntervalSince(recordingStart)
-        if elapsed >= 60 {
+        if elapsed >= recordLimit {
             finishRecordingAndUpload()
         }
     }

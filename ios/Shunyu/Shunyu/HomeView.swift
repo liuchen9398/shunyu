@@ -2,31 +2,40 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var model: AppModel
+    @FocusState private var previewFocused: Bool
+
+    /// 预览编辑（键盘弹出）时收起格栅与 PTT 区，给编辑框和发送/重说按钮留出空间。
+    private var compact: Bool { model.phase == .preview && previewFocused }
 
     var body: some View {
         VStack(spacing: 0) {
             TopBarView()
-            GrilleView(isRecording: model.phase == .recording)
-                .padding(.top, 6)
+            if !compact {
+                GrilleView(isRecording: model.phase == .recording)
+                    .padding(.top, 6)
+            }
             StatusLineView()
                 .padding(.top, 14)
-            DisplayCardView()
+            DisplayCardView(previewFocused: $previewFocused)
                 .padding(.top, 14)
             ActionAreaView()
                 .padding(.top, 14)
                 .frame(height: 60, alignment: .center)
             Spacer(minLength: 0)
-            PTTZoneView()
-            Text(model.pttCaption)
-                .font(.cn(12.5, .medium))
-                .tracking(0.8)
-                .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.top, 8)
-                .padding(.bottom, 2)
+            if !compact {
+                PTTZoneView()
+                Text(model.pttCaption)
+                    .font(.cn(12.5, .medium))
+                    .tracking(0.8)
+                    .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+            }
         }
         .padding(.horizontal, 24)
+        .animation(.easeInOut(duration: 0.18), value: compact)
     }
 }
 
@@ -342,6 +351,7 @@ struct StatusLineView: View {
 
 struct DisplayCardView: View {
     @EnvironmentObject var model: AppModel
+    var previewFocused: FocusState<Bool>.Binding
 
     var body: some View {
         GlassCard(cornerRadius: 28) {
@@ -461,17 +471,18 @@ struct DisplayCardView: View {
 
         case .preview:
             VStack(alignment: .leading, spacing: 5) {
-                ScrollView(.vertical, showsIndicators: false) {
-                    Text(model.currentText)
-                        .font(.cn(20, .semibold))
-                        .tracking(0.5)
-                        .lineSpacing(8)
-                        .foregroundStyle(Palette.ivory)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 4)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // 预览结果可直接编辑，点“发送”后连同修改一起提交（/api/commit 的可选 text）
+                TextEditor(text: $model.currentText)
+                    .focused(previewFocused)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.clear)
+                    .foregroundStyle(Palette.ivory)
+                    .tint(Palette.amber)
+                    .font(.cn(20, .semibold))
+                    .lineSpacing(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, -4)
+                    .padding(.bottom, 4)
                 if let message = model.errorMessage, !message.isEmpty {
                     Text(message)
                         .font(.cn(11, .medium))
@@ -480,7 +491,7 @@ struct DisplayCardView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.top, 10)
+            .padding(.top, 6)
 
         case .sent:
             VStack(spacing: 8) {
@@ -700,7 +711,7 @@ struct PreviewActionsView: View {
                 PrimaryActionLabel(title: model.isCommitting ? "发送中…" : "发送", icon: "arrow.right.to.line", loading: model.isCommitting)
             }
             .buttonStyle(.plain)
-            .disabled(model.isCommitting)
+            .disabled(model.isCommitting || model.currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .frame(maxWidth: .infinity)
     }

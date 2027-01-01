@@ -125,6 +125,21 @@ impl HistoryStore {
         }
     }
 
+    /// 手机预览编辑后提交：把对应历史条目的文本更新为实际发送的文本。
+    pub fn update_text(&mut self, uid: &str, text: &str) {
+        let mut changed = false;
+        for it in &mut self.items {
+            if it.id == uid && it.text != text {
+                it.text = text.to_string();
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
     pub fn remove(&mut self, uid: &str) {
         let before = self.items.len();
         self.items.retain(|it| it.id != uid);

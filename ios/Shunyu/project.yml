@@ -23,8 +23,8 @@ targets:
       path: Shunyu/Info.plist
       properties:
         CFBundleDisplayName: 瞬语
-        CFBundleShortVersionString: "0.6.0"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "0.7.0"
+        CFBundleVersion: "6"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -53,8 +53,8 @@ targets:
       path: ShunyuShare/Info.plist
       properties:
         CFBundleDisplayName: 瞬语
-        CFBundleShortVersionString: "0.6.0"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "0.7.0"
+        CFBundleVersion: "6"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
