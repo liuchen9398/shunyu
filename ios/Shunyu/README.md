@@ -9,7 +9,7 @@
 |---|---|
 | 显示名 | 瞬语 |
 | Bundle ID | `com.shunyu.voiceinput` |
-| 版本 | 0.3.0（build 2，体验版） |
+| 版本 | 0.6.0（build 5，体验版） |
 | 最低系统 | iOS 17.0（仅 iPhone / 竖屏） |
 | 构建 | XcodeGen + `xcodebuild`（无 Mac：GitHub Actions `ios-m1-build.yml`，监听 `ios/Shunyu/**`） |
 | 产物 | Artifact `Shunyu-unsigned-ipa` → `Shunyu-unsigned.ipa`（未签名，Sideloadly 免费签名安装） |
@@ -18,17 +18,25 @@
 
 ```
 ios/Shunyu/
-├─ project.yml              XcodeGen 工程定义（Info.plist 权限/ATS/版本）
+├─ project.yml              XcodeGen 工程定义（主 App + ShunyuShare 扩展、Info.plist 权限/ATS/版本、App Group）
 ├─ prepare_assets.py        从 design/assets 生成 Assets.xcassets（图标/背景/PTT 图）
 ├─ README.md
+├─ Shared/
+│  └─ SharedStore.swift     主 App 与扩展共享存储（App Group：配对/设备 ID/outbox，旧数据迁移，无权限回退 standard）
+├─ ShunyuShare/
+│  ├─ ShareViewController.swift  分享扩展：文本/链接/图片/PDF → PC
+│  └─ ShunyuShare.entitlements   App Group entitlement
 └─ Shunyu/
    ├─ ShunyuApp.swift       入口（在 RootView.swift 内）
+   ├─ Shunyu.entitlements   App Group entitlement
    ├─ RootView.swift        根视图、页面层与切换动画、背景、Toast、GlassCard、Chip/Pill
-   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航
-   ├─ APIClient.swift       URLSession 客户端（health / utterance / commit / cancel；带 template 参数）
-   ├─ Models.swift          PairConfig、PairURI、TemplateInfo、HistoryItem、接口模型、错误类型
+   ├─ AppModel.swift        状态机（idle/recording/processing/preview/sent/error）、录音、网络、设置、历史、模板、导航、文字/媒体投送与离线队列、OCR
+   ├─ APIClient.swift       URLSession 客户端（health / utterance / sendText / uploadMedia / commit / cancel；带 template 参数）
+   ├─ Models.swift          PairConfig、PairURI、TemplateInfo、HistoryItem、OutboxItem、接口模型、错误类型
    ├─ Theme.swift           调色板（Palette）与字体扩展
    ├─ HomeView.swift        对讲机主界面（顶栏/格栅/状态行/显示屏/操作区/PTT 区/电平条）
+   ├─ SendView.swift        发送页（文本编辑/粘贴/发送、相册、扫描、识别文字、待发送计数）
+   ├─ DocumentScanner.swift 系统文档扫描器（VisionKit VNDocumentCameraViewController）
    ├─ PTTButtonView.swift   PTT 主键（素材图 + 按下态换文案 + 手势）
    ├─ PairingView.swift     扫码配对页 + 手动输入回退 + GlassField
    ├─ QRScannerView.swift   AVFoundation 二维码扫描（UIViewControllerRepresentable）
@@ -52,6 +60,8 @@ ios/Shunyu/
 - **整理强度**：轻整理 / 原样直发（`mode=light|raw`）
 - **场景模板（M2）**：模板列表来自电脑端 `/api/health` 的 `templates`；设置页「输入 → 场景模板」用确认弹窗选择（不套用/各模板），选择持久化；上传时带 `template=<id>`；显示卡 meta 显示当前模板名（如 `待办 · 轻整理 · 20 字`）
 - **错误处理**：未连接、超时、401 配对失效、503 已暂停、409 忙、422 未识别/整理后为空等中文提示；可重试/重说或重新扫码
+- **文本投送（0.5.0）**：顶栏纸飞机按钮 → 发送页：输入/粘贴文本 → `POST /api/text?mode=raw&auto_send=1` 直达 PC；网络失败入离线队列并自动补发；`待发送 N 条` 状态
+- **图片 / 扫描 / OCR（0.6.0）**：发送页 `相册`（选图 → PNG → `POST /api/media?paste=1`）、`扫描`（系统文档扫描器，单页 PNG / 多页 PDF → `/api/media`）、`识别文字`（Vision 本地 OCR 中文/英文 → 填入发送框）；分享扩展（0.5.1/0.6.0）可从任意 App 分享文本/链接/图片/PDF 直达 PC
 - **历史**：最近 20 条（文本/时间/是否已发送/模式），点击复制，可清空，可在历史页关闭保留
 - **设置**：设备卡片、重新扫码、移除配对、发送模式、整理强度、场景模板、语音口令说明（换行 / 新段落 / 删除上一句）、保持屏幕常亮、声音与触觉、保留历史记录、版本/型号
 - **常亮与中断**：默认前台保持常亮；来电/音频中断或切后台自动取消录音并提示；录音/处理中同样防息屏
@@ -83,4 +93,5 @@ ios/Shunyu/
 - M0/M1 实测记录见 `../../docs/M0-验证记录.md`、`../../docs/M1-验证记录.md`；M2 交付与验证见 `../../docs/M2-验证记录.md`
 - App 端历史与电脑端历史互相独立；电脑端历史在托盘“最近历史”里
 - 资源更新：修改 `design/assets` 后运行 `python ios/Shunyu/prepare_assets.py` 重新生成 `Assets.xcassets`
-- M2 IPA（run 52959144447）：2,469,776 字节，SHA-256 `eefb8b171c469f7dea4a706e359d29c8f9f5a2788f10fa19c5b0ec030c82a94f`，版本 0.3.0（build 2）
+- 各版本验证记录见 `../../docs/`（M2、0.5.0、0.5.1、0.6.0）
+- 当前未签名 IPA：0.6.0 build 5，位于 `ios/Shunyu/build-out/Shunyu-unsigned.ipa`；大小与 SHA-256 见 `../../docs/0.6.0-验证记录.md`（旧 M2 IPA 为 0.3.0 build 2）

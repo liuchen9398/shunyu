@@ -3,7 +3,7 @@
 手机对讲机式语音输入器：iPhone 按住说话，Windows 电脑光标处自动出字。
 
 - 手机端：原生 iOS App（SwiftUI）
-- 电脑端：**Windows 原生客户端（Rust + egui，`pc-rust/`，`0.5.0-native`）**；旧 Python 客户端保留在 `pc/` 作为回退
+- 电脑端：**Windows 原生客户端（Rust + egui，`pc-rust/`，`0.6.0-native`）**；旧 Python 客户端保留在 `pc/` 作为回退
 - 识别与整理：Windows 本地（sherpa-onnx + SenseVoiceSmall + 规则整理）
 - 连接方式：同一 Wi‑Fi 局域网，二维码配对
 - 目标：先做体验版自用验证，不上架
@@ -22,19 +22,20 @@
 - [1.0 迭代规划与三层处理架构](docs/1.0-规划.md) — 1.0 定位与范围、三层文本处理（规则 / ≤500 MB 本地小模型 / 在线 API）、0.5–1.0 版本路线与验收标准
 - [0.5.0 验证记录](docs/0.5.0-验证记录.md) — 手机文字直达 PC：`/api/text`、发送页、离线队列、`Ctrl+Alt+R` 重贴；云构建与 live 实测
 - [0.5.1 验证记录](docs/0.5.1-验证记录.md) — iOS 分享扩展（文本/链接）与 App Group 共享存储/离线队列；CI 构建与 IPA 结构检查
+- [0.6.0 验证记录](docs/0.6.0-验证记录.md) — 扫描与图片投送 + OCR：PC `/api/media`（PNG/PDF 收件箱 + 图片剪贴板）、iOS 相册/扫描/OCR、分享扩展图片/PDF；云构建与 live 实测
 - [无 Mac 构建 iOS IPA](ios/无Mac构建IPA.md) — GitHub Actions（macOS runner）出未签名 IPA + Sideloadly 装真机
 
 ## 代码
 
-- `pc-rust/` — **Windows 原生客户端（当前主用，Rust + egui，`0.5.0-native`）**
+- `pc-rust/` — **Windows 原生客户端（当前主用，Rust + egui，`0.6.0-native`）**
   - 单文件 `pc-rust\dist\Shunyu.exe`（约 29.6 MB，无 Python 依赖）；启动即出 HTTP/窗口/托盘，模型后台加载
   - 原生 Fluent 风格单窗口（概览 / 配对新设备 / 词典与热词 / 历史记录 / 设置）+ 原生系统托盘；协议兼容 iOS，配置/规则/历史/Token 共用 `%APPDATA%\shunyu`
   - `pc-rust\README.md`：构建（GitHub Actions 云构建，或本地 `cargo build --release`）、运行、协议、目录与已知限制
-  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`，产物 `Shunyu-<VERSION>.exe`（artifact `Shunyu-windows-exe`，监听 `pc-rust` 构建输入；版本号来自 `pc-rust/VERSION`，当前 `0.5.0-native`），构建后下载到 `pc-rust\dist\`
+  - `.github/workflows/pc-rust-build.yml` — 云构建 Windows exe：GitHub Actions Windows runner 跑 `cargo test --release` + `cargo build --release`，产物 `Shunyu-<VERSION>.exe`（artifact `Shunyu-windows-exe`，监听 `pc-rust` 构建输入；版本号来自 `pc-rust/VERSION`，当前 `0.6.0-native`），构建后下载到 `pc-rust\dist\`
 - `pc/` — Windows 客户端（旧 Python M2 版本 `0.3.0-m2`，保留作为参考/回退）
   - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
   - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
-- `ios/Shunyu/` — iOS 正式 App「瞬语」（`0.5.1` build 4，SwiftUI，含文本投送发送页与 `ShunyuShare` 分享扩展；见 `ios/Shunyu/README.md`）
+- `ios/Shunyu/` — iOS 正式 App「瞬语」（`0.6.0` build 5，SwiftUI，含文本/图片/扫描/OCR 发送页与 `ShunyuShare` 分享扩展；见 `ios/Shunyu/README.md`）
   - `.github/workflows/ios-m1-build.yml` — 无 Mac 构建：GitHub Actions macOS runner 编译未签名 IPA（artifact `Shunyu-unsigned-ipa`，监听 `ios/Shunyu/**`）
 - `ios/ShunyuM0/` — iOS 最小验证工程（M0 留存，`ios/README.md`；`.github/workflows/ios-m0-build.yml`）
 - `.gitignore` — 排除 `.venv`、模型、`pc/config.json`（含 token）、XcodeGen 生成物
@@ -51,5 +52,6 @@
 - 1.0 规划：**定稿（尚未进入实现）** — 只做“语音输入 + 手机投送”两条高频主线；文本处理分三层（规则整理默认 / ≤500 MB 本地极小模型润色 / 在线 API 结构化重写）；版本 0.5.0 文字投送 → 0.6.0 扫描与图片 → 0.7.0 长语音与规则增强 → 0.8.0 本地模型 → 0.9.0 在线 API → 0.10.0 收尾 → 1.0.0 发布；详见 [docs/1.0-规划.md](docs/1.0-规划.md)
 - 0.5.0（PC `0.5.0-native` / iOS `0.5.0` build 3）：**已实现、云构建通过；PC 已实测并替换运行，iOS 待真机确认** — 手机文字直达 PC：`POST /api/text`（默认原样/`light` 规则整理，上限 10000 字）、顶栏发送入口与发送页（粘贴/发送/待发送状态）、离线队列自动补发、`Ctrl+Alt+R` 重贴最近一条、`/api/health` 增加 `features`；详见 [docs/0.5.0-验证记录.md](docs/0.5.0-验证记录.md)
 - 0.5.1（iOS `0.5.1` build 4）：**已实现、CI 云构建通过，待真机确认** — 新增 `ShunyuShare` 分享扩展（从任意 App 分享文本/链接直达 PC 光标；失败入共享离线队列）与 App Group 共享存储（配对/设备 ID/outbox，旧数据自动迁移）；IPA 已含 `ShunyuShare.appex`；详见 [docs/0.5.1-验证记录.md](docs/0.5.1-验证记录.md)
+- 0.6.0（PC `0.6.0-native` / iOS `0.6.0` build 5）：**PC 已云构建、实测并替换运行；iOS 云构建通过，待真机确认** — `POST /api/media`（PNG/PDF ≤20 MB，存 `%APPDATA%\shunyu\inbox`，PNG 可写剪贴板）、iOS 发送页「相册 / 扫描 / 识别文字」（Vision OCR）、分享扩展支持图片/PDF；详见 [docs/0.6.0-验证记录.md](docs/0.6.0-验证记录.md)
 - 等待：用 Sideloadly 重签安装 M2 IPA 并在真机完成 M2 待验项（场景模板、词典生效、重新扫码覆盖/动画、暂停/配对失效状态、热键未读、诊断导出等）；原生客户端建议人工右键托盘走一遍菜单（待确认项）
 - 下一步（可选）：M2 真机验收与日常自用反馈；原生客户端 exe 图标/托盘菜单人工确认；M3 按需评估（实时字幕、小模型润色、多电脑、Widget/Action Button、TLS 等）
