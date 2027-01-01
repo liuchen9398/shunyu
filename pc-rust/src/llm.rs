@@ -418,6 +418,50 @@ impl PolishError {
     }
 }
 
+/// Windows Job Object（KILL_ON_JOB_CLOSE）：瞬语退出（含被强制结束）时自动终止常驻 llama-server。
+struct JobGuard(isize);
+
+impl JobGuard {
+    fn create() -> Option<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                windows_sys::Win32::Foundation::CloseHandle(job);
+                return None;
+            }
+            Some(Self(job as isize))
+        }
+    }
+
+    fn assign(&self, process: *mut core::ffi::c_void) -> bool {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        unsafe { AssignProcessToJobObject(self.0 as _, process) != 0 }
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0 as _);
+        }
+    }
+}
+
 struct InnerState {
     child: Option<Child>,
     port: u16,
@@ -445,6 +489,8 @@ pub struct LlmService {
     data_dir: PathBuf,
     inner: Mutex<InnerState>,
     view: Mutex<ViewState>,
+    /// 父进程句柄关闭时自动结束子进程，避免强杀/崩溃残留 llama-server。
+    job: Option<JobGuard>,
 }
 
 impl LlmService {
@@ -453,6 +499,7 @@ impl LlmService {
             data_dir,
             inner: Mutex::new(InnerState::default()),
             view: Mutex::new(ViewState::default()),
+            job: JobGuard::create(),
         }
     }
 
@@ -799,6 +846,12 @@ impl LlmService {
                 return Err("spawn".to_string());
             }
         };
+        if let Some(job) = &self.job {
+            use std::os::windows::io::AsRawHandle;
+            if !job.assign(child.as_raw_handle()) {
+                log::warn!(target: "shunyu", "[llm] llama-server 未能加入 Job Object（父进程退出时可能残留子进程）");
+            }
+        }
         inner.child = Some(child);
         inner.port = port;
         inner.model_id = spec.id.clone();
