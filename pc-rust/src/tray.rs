@@ -291,6 +291,14 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
         }
     };
 
+    // 右下角置顶桌面通知浮层（不依赖系统通知设置；点击打开主窗口，5 秒自动隐藏）
+    let mut notice = crate::notify::NoticeWindow::new();
+    if notice.is_some() {
+        log::info!(target: "shunyu", "[notify] 桌面通知浮层已就绪");
+    } else {
+        log::warn!(target: "shunyu", "[notify] 桌面通知浮层创建失败");
+    }
+
     let mut last_state = initial_state;
     let mut last_tooltip = initial_tooltip;
     let mut last_paused = runtime.paused();
@@ -299,6 +307,13 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
 
     while !shared.exiting.load(Ordering::SeqCst) {
         pump_messages();
+
+        // 桌面通知浮层：到期隐藏；点击则打开主窗口
+        if let Some(n) = notice.as_mut() {
+            if n.tick() {
+                show_window(&ctx);
+            }
+        }
 
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             match ev.id.as_ref() {
@@ -372,6 +387,16 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
                 if shown {
                     shared.set_toast(ev.toast_text());
                 }
+                let popup = if cfg.notify_balloon {
+                    if let Some(n) = notice.as_mut() {
+                        n.show(ev.kind.title(), &ev.detail);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
                 let balloon = if cfg.notify_balloon && tray_hwnd != 0 {
                     Some(crate::notify::show_balloon(tray_hwnd, tray_uid, ev.kind.title(), &ev.detail))
                 } else {
@@ -385,9 +410,10 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
                 };
                 log::info!(
                     target: "shunyu",
-                    "[notify] kind={} chars={} balloon={:?} sound={:?} flash={} shown={}",
+                    "[notify] kind={} chars={} popup={} balloon={:?} sound={:?} flash={} shown={}",
                     ev.kind.key(),
                     ev.detail.chars().count(),
+                    popup,
                     balloon,
                     sound,
                     flash,
