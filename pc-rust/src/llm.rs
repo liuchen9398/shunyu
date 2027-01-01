@@ -1168,7 +1168,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     /// 读满一个 HTTP 请求（头 + Content-Length 指定的请求体），避免服务端未读完就 close 触发 RST。
     fn read_full_request(s: &mut std::net::TcpStream) {
         use std::io::Read;
@@ -1197,6 +1196,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn http_chat_parses_json_and_errors() {
         // 正常 200
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
