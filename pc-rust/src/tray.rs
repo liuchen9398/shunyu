@@ -4,9 +4,11 @@
 use crate::autostart;
 use crate::config::VERSION;
 use crate::diag::export_diagnostics;
+use crate::notify::ReceiveEvent;
 use crate::runtime::Runtime;
 use crate::store::now_ts;
 use eframe::egui;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +33,8 @@ pub struct SharedUi {
     pub exiting: AtomicBool,
     pub tray_ready: AtomicBool,
     pub toast: Mutex<Option<(String, Instant)>>,
+    /// HTTP 线程写入、托盘线程消费的手机内容到达提醒队列。
+    pub notices: Mutex<VecDeque<ReceiveEvent>>,
 }
 
 impl SharedUi {
@@ -41,12 +45,22 @@ impl SharedUi {
             exiting: AtomicBool::new(false),
             tray_ready: AtomicBool::new(false),
             toast: Mutex::new(None),
+            notices: Mutex::new(VecDeque::new()),
         }
     }
 
     pub fn set_toast(&self, msg: impl Into<String>) {
         if let Ok(mut t) = self.toast.lock() {
             *t = Some((msg.into(), Instant::now()));
+        }
+    }
+
+    pub fn push_notice(&self, ev: ReceiveEvent) {
+        if let Ok(mut q) = self.notices.lock() {
+            q.push_back(ev);
+            while q.len() > 16 {
+                q.pop_front();
+            }
         }
     }
 
@@ -264,6 +278,18 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
     };
     shared.tray_ready.store(true, Ordering::SeqCst);
     log::info!(target: "shunyu", "[tray] 托盘图标已添加（{VERSION}）");
+    // 手机内容到达提醒：复用托盘图标显示气泡（tray-icon 0.29 进程内首个图标 uID=1，先探测确认，失败回退 1）
+    let tray_hwnd = tray.window_handle() as isize;
+    let tray_uid = match crate::notify::probe_tray_icon_id(tray_hwnd) {
+        Some(uid) => {
+            log::info!(target: "shunyu", "[notify] 托盘图标 uID 探测={uid}");
+            uid
+        }
+        None => {
+            log::warn!(target: "shunyu", "[notify] 托盘图标 uID 探测失败，回退 1");
+            1
+        }
+    };
 
     let mut last_state = initial_state;
     let mut last_tooltip = initial_tooltip;
@@ -331,6 +357,44 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
                 | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => show_window(&ctx),
                 _ => {}
             }
+        }
+
+        // 手机内容到达提醒：系统气泡 + 提示音 + 任务栏闪烁（+ 窗口可见时应用内 toast）
+        let notices: Vec<ReceiveEvent> = {
+            let mut q = shared.notices.lock().unwrap();
+            q.drain(..).collect()
+        };
+        if !notices.is_empty() {
+            let cfg = runtime.config();
+            let main_hwnd = crate::notify::find_window(WINDOW_TITLE);
+            let shown = crate::notify::window_shown(main_hwnd);
+            for ev in notices {
+                if shown {
+                    shared.set_toast(ev.toast_text());
+                }
+                let balloon = if cfg.notify_balloon && tray_hwnd != 0 {
+                    Some(crate::notify::show_balloon(tray_hwnd, tray_uid, ev.kind.title(), &ev.detail))
+                } else {
+                    None
+                };
+                let sound = if cfg.notify_sound { Some(crate::notify::play_notify_sound()) } else { None };
+                let flash = if cfg.notify_flash && shown && !crate::notify::window_is_foreground(main_hwnd) {
+                    crate::notify::flash_taskbar(main_hwnd)
+                } else {
+                    false
+                };
+                log::info!(
+                    target: "shunyu",
+                    "[notify] kind={} chars={} balloon={:?} sound={:?} flash={} shown={}",
+                    ev.kind.key(),
+                    ev.detail.chars().count(),
+                    balloon,
+                    sound,
+                    flash,
+                    shown
+                );
+            }
+            ctx.request_repaint();
         }
 
         // 同步托盘状态（暂停/模型/未读/自启）

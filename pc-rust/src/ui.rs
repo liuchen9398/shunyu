@@ -107,6 +107,9 @@ struct SettingsForm {
     num_threads: String,
     warmup: bool,
     hotkey_enabled: bool,
+    notify_balloon: bool,
+    notify_sound: bool,
+    notify_flash: bool,
     autostart: bool,
     llm_enabled: bool,
     llm_model: String,
@@ -140,6 +143,9 @@ impl SettingsForm {
             num_threads: cfg.num_threads.to_string(),
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
+            notify_balloon: cfg.notify_balloon,
+            notify_sound: cfg.notify_sound,
+            notify_flash: cfg.notify_flash,
             autostart: autostart::is_enabled(),
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
@@ -175,6 +181,9 @@ impl SettingsForm {
             num_threads: cfg.num_threads.to_string(),
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
+            notify_balloon: cfg.notify_balloon,
+            notify_sound: cfg.notify_sound,
+            notify_flash: cfg.notify_flash,
             autostart: autostart::is_enabled(),
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
@@ -208,6 +217,9 @@ impl SettingsForm {
             || self.num_threads.trim() != other.num_threads.trim()
             || self.warmup != other.warmup
             || self.hotkey_enabled != other.hotkey_enabled
+            || self.notify_balloon != other.notify_balloon
+            || self.notify_sound != other.notify_sound
+            || self.notify_flash != other.notify_flash
             || self.autostart != other.autostart
             || self.llm_enabled != other.llm_enabled
             || self.llm_model.trim() != other.llm_model.trim()
@@ -282,6 +294,9 @@ impl SettingsForm {
         cfg.num_threads = threads;
         cfg.warmup = self.warmup;
         cfg.hotkey_enabled = self.hotkey_enabled;
+        cfg.notify_balloon = self.notify_balloon;
+        cfg.notify_sound = self.notify_sound;
+        cfg.notify_flash = self.notify_flash;
         cfg.llm_enabled = self.llm_enabled;
         cfg.llm_model = self.llm_model.trim().to_string();
         cfg.llm_threads = llm_threads;
@@ -1802,6 +1817,19 @@ impl ShunyuApp {
                     if secondary_icon_button(ui, pal, ICON_BOOK, "词典与热词").clicked() {
                         self.set_pane(Pane::Dictionary);
                     }
+                });
+            });
+            }
+            ui.add_space(10.0);
+            if tab_now == SettingsTab::General {
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "接收提醒");
+                ui.horizontal(|ui| {
+                    toggle_row(ui, pal, "系统通知", &mut self.settings.notify_balloon);
+                    ui.add_space(14.0);
+                    toggle_row(ui, pal, "提示音", &mut self.settings.notify_sound);
+                    ui.add_space(14.0);
+                    toggle_row(ui, pal, "任务栏闪烁", &mut self.settings.notify_flash);
                 });
             });
             }

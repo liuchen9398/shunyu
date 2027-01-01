@@ -5,6 +5,7 @@ use crate::config::{self, Config, VERSION};
 use crate::inbox::{InboxItem, InboxStore};
 use crate::inject;
 use crate::llm;
+use crate::notify::ReceiveEvent;
 use crate::online;
 use crate::rules::{self, EngineRules};
 use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
@@ -100,6 +101,8 @@ pub struct Runtime {
     inbox: Mutex<InboxStore>,
     /// 局域网 mDNS 广播（`_shunyu._tcp.local.`，仅名称/版本/端口）。
     mdns: Mutex<Option<crate::discovery::MdnsService>>,
+    /// 手机内容成功到达时的提醒回调（托盘/界面线程设置；测试中为空）。
+    receive_listener: Mutex<Option<Arc<dyn Fn(ReceiveEvent) + Send + Sync>>>,
     pub server_state: Mutex<ServerState>,
 }
 
@@ -199,6 +202,7 @@ impl Runtime {
             online,
             inbox: Mutex::new(inbox),
             mdns: Mutex::new(None),
+            receive_listener: Mutex::new(None),
             server_state: Mutex::new(ServerState::default()),
         });
         if async_load {
@@ -397,6 +401,20 @@ impl Runtime {
     /// 清空收件箱（删除收件目录文件并清空索引）；返回清除数量。
     pub fn clear_inbox(&self) -> usize {
         self.inbox.lock().unwrap().clear()
+    }
+
+    /// 注册“收到手机内容”回调（系统提醒用）；仅在手机请求成功处理完成后触发。
+    pub fn set_receive_listener(&self, f: impl Fn(ReceiveEvent) + Send + Sync + 'static) {
+        if let Ok(mut g) = self.receive_listener.lock() {
+            *g = Some(Arc::new(f));
+        }
+    }
+
+    fn emit_received(&self, ev: ReceiveEvent) {
+        let listener = self.receive_listener.lock().ok().and_then(|g| g.clone());
+        if let Some(f) = listener {
+            f(ev);
+        }
     }
 
     /// 删除收件箱单条（文件 + 索引）；返回是否找到并删除。
@@ -921,6 +939,7 @@ impl Runtime {
         }
         self.gc_pending();
 
+        let notice = ReceiveEvent::voice(&text);
         let mut resp = json!({
             "ok": true,
             "id": uid,
@@ -963,6 +982,7 @@ impl Runtime {
             sent,
             inject::get_foreground_title()
         );
+        self.emit_received(notice);
         Ok(resp)
     }
 
@@ -1056,6 +1076,7 @@ impl Runtime {
             "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
         });
+        let notice = ReceiveEvent::text(&text);
         let mut resp = json!({
             "ok": true,
             "id": uid,
@@ -1095,6 +1116,7 @@ impl Runtime {
             sent,
             inject::get_foreground_title()
         );
+        self.emit_received(notice);
         Ok(resp)
     }
 
@@ -1163,6 +1185,7 @@ impl Runtime {
             pasted,
             inject::get_foreground_title()
         );
+        self.emit_received(ReceiveEvent::media(kind, &final_name));
         Ok(json!({
             "ok": true,
             "id": uid,

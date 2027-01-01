@@ -12,6 +12,7 @@ mod inbox;
 mod inject;
 mod llm;
 mod logger;
+mod notify;
 mod online;
 mod rules;
 mod runtime;
@@ -54,12 +55,17 @@ fn main() {
     );
 
     // Runtime 先创建并在后台线程加载模型；HTTP 服务立即启动（health 可用，识别请求会等待模型就绪）
+    let shared = Arc::new(tray::SharedUi::new());
     let runtime = runtime::Runtime::new(cfg.clone(), cfg_path, data_dir.clone(), None, true);
+    {
+        // 手机成功投递文本/语音/文件时，把提醒事件交给托盘线程（气泡 + 提示音 + 任务栏闪烁 + toast）
+        let sh = shared.clone();
+        runtime.set_receive_listener(move |ev| sh.push_notice(ev));
+    }
     let t_http = std::time::Instant::now();
     server::spawn_http(runtime.clone(), cfg.host.clone(), cfg.port);
     log::info!(target: "shunyu", "HTTP 启动请求已提交（{:.1} ms）", t_http.elapsed().as_secs_f64() * 1000.0);
 
-    let shared = Arc::new(tray::SharedUi::new());
     let result = ui::run(runtime.clone(), shared.clone(), minimized);
     runtime.shutdown();
     shared.exiting.store(true, Ordering::SeqCst);
