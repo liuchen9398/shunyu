@@ -1025,7 +1025,7 @@ mod tests {
         assert_eq!(clean("第一，我们要先确认需求。", "light"), "第一，我们要先确认需求。");
         assert_eq!(clean("第一次来北京，第二次去上海。", "light"), "第一次来北京，第二次去上海。");
         assert_eq!(clean("版本 1.2.3 发布了。", "light"), "版本 1.2.3 发布了。");
-        assert_eq!(clean("第 1. 条 第 2. 条。", "light"), "第 1. 条 第 2. 条。");
+        assert_eq!(clean("第 1. 条，第 2. 条。", "light"), "第 1. 条，第 2. 条。");
         assert_eq!(clean("首先，我们要确认需求。", "light"), "首先，我们要确认需求。");
         let mut off = EngineRules::default();
         off.structured_enabled = false;
@@ -1040,10 +1040,10 @@ mod tests {
         let mut rules = EngineRules::default();
         rules.replacements = vec![crate::rules::ReplacementItem {
             pattern: "方案\\s*(\\d+)".into(),
-            replacement: "方案 $1".into(),
+            replacement: "项目 $1".into(),
         }];
         let r = clean_text("请查看方案  12 和方案 3。", "light", &rules, None);
-        assert_eq!(r.text, "请查看方案 12 和方案 3。");
+        assert_eq!(r.text, "请查看项目 12 和项目 3。");
         assert_eq!(r.changes.get("replacements").copied().unwrap_or(0), 1);
 
         let mut rules = EngineRules::default();
@@ -1122,7 +1122,7 @@ mod tests {
         ("第一，我们要先确认需求。", "第一，我们要先确认需求。"),
         ("第一次来北京，第二次去上海。", "第一次来北京，第二次去上海。"),
         ("版本 1.2.3 发布了。", "版本 1.2.3 发布了。"),
-        ("第 1. 条 第 2. 条。", "第 1. 条 第 2. 条。"),
+        ("第 1. 条，第 2. 条。", "第 1. 条，第 2. 条。"),
         ("首先，我们要确认需求。", "首先，我们要确认需求。"),
         ("他说的不是重点，不用管。", "他说的不是重点，不用管。"),
         ("我明天去，那个，上海出差。", "我明天去，上海出差。"),

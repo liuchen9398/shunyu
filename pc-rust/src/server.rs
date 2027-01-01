@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn preview_commit_history_and_expired() {
         let env = start_env();
-        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"fake-wav");
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 200);
         assert_eq!(v["ok"], true);
         assert_eq!(v["sent"], false);
@@ -496,19 +496,19 @@ mod tests {
     #[test]
     fn auto_send_empty_and_cancel() {
         let env = start_env();
-        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=1", Some(TOKEN), &[], b"fake-wav");
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=1", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 200);
         assert_eq!(v["sent"], true);
         assert!(env.rt.history_list()[0].sent);
 
         *env.fake.text.lock().unwrap() = String::new();
-        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"fake-wav");
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 422);
         assert_eq!(v["error"], "empty_text");
         assert_eq!(env.rt.history_list().len(), 1);
 
         *env.fake.text.lock().unwrap() = SAMPLE_RAW.to_string();
-        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"fake-wav");
+        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
         let uid = v["id"].as_str().unwrap().to_string();
         assert_eq!(env.rt.history_list().len(), 2);
         let req = serde_json::to_vec(&json!({"id": uid})).unwrap();
@@ -522,7 +522,7 @@ mod tests {
     fn paused_busy_errors() {
         let env = start_env();
         env.rt.set_paused(true);
-        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 503);
         assert_eq!(v["error"], "paused");
         let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
@@ -532,7 +532,7 @@ mod tests {
         // 处理中 → 409 busy
         {
             let _guard = env.rt.process_lock_guard_for_test();
-            let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+            let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
             assert_eq!(st, 409);
             assert_eq!(v["error"], "busy");
             let req = serde_json::to_vec(&json!({"id": "nope"})).unwrap();
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(st, 410);
 
         *env.fake.exc.lock().unwrap() = Some("需要 16kHz 采样率".to_string());
-        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        let (st, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 422);
         assert_eq!(v["error"], "invalid_audio");
         *env.fake.exc.lock().unwrap() = None;
@@ -568,7 +568,7 @@ mod tests {
             cfg.default_mode = "raw".to_string();
             env.rt.apply_config(cfg).unwrap();
         }
-        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance", Some(TOKEN), &[], &test_wav());
         assert_eq!(v["mode"], "raw");
         assert_eq!(v["text"], SAMPLE_RAW);
         {
@@ -590,19 +590,19 @@ mod tests {
     #[test]
     fn template_param_and_delete_last() {
         let env = start_env();
-        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=todo", Some(TOKEN), &[], b"x");
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=todo", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 200);
         assert_eq!(v["text"], format!("- [ ] {SAMPLE_CLEAN}"));
         assert_eq!(v["template"], "todo");
-        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         assert_eq!(v["text"], SAMPLE_CLEAN);
         assert!(v.get("template").is_none());
-        let (_, v) = j(env.port, "POST", "/api/utterance?mode=raw&auto_send=0&template=email", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=raw&auto_send=0&template=email", Some(TOKEN), &[], &test_wav());
         assert_eq!(v["text"], format!("主题：{SAMPLE_RAW}"));
         assert_eq!(v["template"], "email");
 
         *env.fake.text.lock().unwrap() = "今天天气不错。删除上一句".to_string();
-        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 422);
         assert_eq!(v["error"], "empty_text");
         assert!(v["message"].as_str().unwrap().contains("整理后没有可发送的文本"));
@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn commit_with_edited_text() {
         let env = start_env();
-        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let (st, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         assert_eq!(st, 200);
         let uid = v["id"].as_str().unwrap().to_string();
         assert_eq!(env.rt.history_list()[0].text, SAMPLE_CLEAN);
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(env.rt.repaste_last()["status"], "ok");
 
         // 编辑为空 → 422，不清掉待发送；随后仍可用原文提交
-        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         let uid2 = v["id"].as_str().unwrap().to_string();
         let empty = serde_json::to_vec(&json!({"id": uid2, "text": "  \n "})).unwrap();
         let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &empty);
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(env.rt.history_list()[0].text, SAMPLE_CLEAN);
 
         // 编辑超长 → 413；过期 id → 410
-        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0", Some(TOKEN), &[], &test_wav());
         let uid3 = v["id"].as_str().unwrap().to_string();
         let big = "a".repeat(10001);
         let bigreq = serde_json::to_vec(&json!({"id": uid3, "text": big})).unwrap();
@@ -746,6 +746,11 @@ mod tests {
         let (st, v) = j(env.port, "POST", "/api/commit", Some(TOKEN), &[], &expired);
         assert_eq!(st, 410);
         assert_eq!(v["error"], "expired");
+    }
+
+    /// 1 秒有效 WAV（正常语音请求测试用；FakeAsr 不解析内容，直接返回预设文本）。
+    fn test_wav() -> Vec<u8> {
+        wav_from_samples(&vec![1000i16; 16000])
     }
 
     fn wav_from_samples(samples: &[i16]) -> Vec<u8> {
@@ -917,7 +922,7 @@ mod tests {
         .unwrap();
         env.rt.reload_rules();
         assert_eq!(env.rt.templates_public(), vec![json!({"id": "code", "name": "代码"})]);
-        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=code", Some(TOKEN), &[], b"x");
+        let (_, v) = j(env.port, "POST", "/api/utterance?mode=light&auto_send=0&template=code", Some(TOKEN), &[], &test_wav());
         assert_eq!(v["text"], format!("【{SAMPLE_CLEAN}】"));
     }
 
