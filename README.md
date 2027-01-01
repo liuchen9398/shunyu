@@ -24,6 +24,7 @@
 - [0.5.1 验证记录](docs/0.5.1-验证记录.md) — iOS 分享扩展（文本/链接）与 App Group 共享存储/离线队列；CI 构建与 IPA 结构检查
 - [0.6.0 验证记录](docs/0.6.0-验证记录.md) — 扫描与图片投送 + OCR：PC `/api/media`（PNG/PDF 收件箱 + 图片剪贴板）、iOS 相册/扫描/OCR、分享扩展图片/PDF；云构建与 live 实测
 - [0.7.0 验证记录](docs/0.7.0-验证记录.md) — 长语音分段（≤300 秒、成稿一条历史）、预览可编辑（`/api/commit` 可选 `text`）、规则整理增强（规范清洗/改口/ITN/自定义替换/轻结构化）+ 58 条回归样本；云构建与 live 实测
+- [0.7.1 验证记录](docs/0.7.1-验证记录.md) — iOS 录音动效：电平竖线行波律动、复古喇叭格栅随音量背光闪烁；CI 构建与 IPA 更新
 - [无 Mac 构建 iOS IPA](ios/无Mac构建IPA.md) — GitHub Actions（macOS runner）出未签名 IPA + Sideloadly 装真机
 
 ## 代码
@@ -36,7 +37,7 @@
 - `pc/` — Windows 客户端（旧 Python M2 版本 `0.3.0-m2`，保留作为参考/回退）
   - 启动：`pc\scripts\setup.ps1`（环境准备）→ `pc\run_tray.ps1`（托盘常驻）；配置/规则/历史/日志在 `%APPDATA%\shunyu`
   - `pc/README.md`：启动、托盘功能、配对二维码、rules.yaml、协议、粘贴策略与自测
-- `ios/Shunyu/` — iOS 正式 App「瞬语」（`0.7.0` build 6，SwiftUI，含文本/图片/扫描/OCR 发送页、可编辑预览、长语音上限 300 秒与 `ShunyuShare` 分享扩展；见 `ios/Shunyu/README.md`）
+- `ios/Shunyu/` — iOS 正式 App「瞬语」（`0.7.1` build 7，SwiftUI，含文本/图片/扫描/OCR 发送页、可编辑预览、长语音上限 300 秒、录音动效与 `ShunyuShare` 分享扩展；见 `ios/Shunyu/README.md`）
   - `.github/workflows/ios-m1-build.yml` — 无 Mac 构建：GitHub Actions macOS runner 编译未签名 IPA（artifact `Shunyu-unsigned-ipa`，监听 `ios/Shunyu/**`）
 - `ios/ShunyuM0/` — iOS 最小验证工程（M0 留存，`ios/README.md`；`.github/workflows/ios-m0-build.yml`）
 - `.gitignore` — 排除 `.venv`、模型、`pc/config.json`（含 token）、XcodeGen 生成物
@@ -55,5 +56,6 @@
 - 0.5.1（iOS `0.5.1` build 4）：**已实现、CI 云构建通过，待真机确认** — 新增 `ShunyuShare` 分享扩展（从任意 App 分享文本/链接直达 PC 光标；失败入共享离线队列）与 App Group 共享存储（配对/设备 ID/outbox，旧数据自动迁移）；IPA 已含 `ShunyuShare.appex`；详见 [docs/0.5.1-验证记录.md](docs/0.5.1-验证记录.md)
 - 0.6.0（PC `0.6.0-native` / iOS `0.6.0` build 5）：**PC 已云构建、实测并替换运行；iOS 云构建通过，待真机确认** — `POST /api/media`（PNG/PDF ≤20 MB，存 `%APPDATA%\shunyu\inbox`，PNG 可写剪贴板）、iOS 发送页「相册 / 扫描 / 识别文字」（Vision OCR）、分享扩展支持图片/PDF；详见 [docs/0.6.0-验证记录.md](docs/0.6.0-验证记录.md)
 - 0.7.0（PC `0.7.1-native` / iOS `0.7.0` build 6）：**PC 已云构建、实测并替换运行；iOS 云构建通过，待真机确认** — 长语音（≤300 秒自动分段识别合并为一条成稿）、预览可编辑（`/api/commit` 可选 `text`，历史同步最终文本）、第一层规则整理增强（规范清洗/改口/填充词与重复/百分比 ITN/自定义 `replacements`/轻结构化 `1.` 列表、`max_chars` 3000 且超长不截断）+ 58 条回归样本；PC 测试 50 项通过；详见 [docs/0.7.0-验证记录.md](docs/0.7.0-验证记录.md)
+- 0.7.1（iOS `0.7.1` build 7）：**云构建通过，待真机确认** — 录音时显示屏电平竖线随音量与行波相位起伏（60 fps Canvas）、上方喇叭格栅孔洞透出琥珀背光并错相闪烁（30 fps 分档绘制），取消/停止熄灭，遵循减弱动态效果；PC 端未改动；详见 [docs/0.7.1-验证记录.md](docs/0.7.1-验证记录.md)
 - 等待：用 Sideloadly 重签安装最新的 `0.7.0` build 6 未签名 IPA 并在真机确认 0.5.0–0.7.0 的待验项（发送页/分享扩展/App Group、相册/扫描/OCR、预览可编辑与长语音）；原生客户端建议人工右键托盘走一遍菜单（待确认项）
 - 下一步：**0.8.0 第二层本地极小模型润色**（≤500 MB 模型清单/外链下载/导入校验、llama.cpp、`engine: llm` 模板、失败回退第一层）
