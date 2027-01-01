@@ -12,81 +12,94 @@ struct SendView: View {
 
     private enum PickerMode { case image, ocr }
 
-    private var busy: Bool { model.isSendingText || model.isSendingMedia }
+    private var busy: Bool { model.isSendingText || model.isSendingMedia || model.isRecognizing }
 
     var body: some View {
-        VStack(spacing: 14) {
-            header
-            GlassCard(cornerRadius: 22) {
-                TextEditor(text: $model.sendDraft)
-                    .focused($editorFocused)
-                    .scrollContentBackground(.hidden)
-                    .background(Color.clear)
-                    .foregroundStyle(Palette.ivory)
-                    .tint(Palette.amber)
-                    .font(.cn(16, .medium))
-                    .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 270)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-            }
-            HStack(spacing: 8) {
-                Button {
-                    pickerMode = .image
-                    showPicker = true
-                } label: {
-                    GhostActionLabel(title: "相册", icon: "photo.on.rectangle", width: nil)
+        ScrollView {
+            VStack(spacing: 14) {
+                header
+                GlassCard(cornerRadius: 22) {
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $model.sendDraft)
+                            .focused($editorFocused)
+                            .scrollContentBackground(.hidden)
+                            .background(Color.clear)
+                            .foregroundStyle(Palette.ivory)
+                            .tint(Palette.amber)
+                            .font(.cn(16, .medium))
+                            .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 270)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 8)
+                        if model.sendDraft.isEmpty {
+                            Text("输入要发送的文字")
+                                .font(.cn(16, .medium))
+                                .foregroundStyle(Palette.muted.opacity(0.8))
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 16)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(busy)
+                HStack(spacing: 8) {
+                    Button {
+                        pickerMode = .image
+                        showPicker = true
+                    } label: {
+                        GhostActionLabel(title: "相册", icon: "photo.on.rectangle", width: nil)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(busy)
 
-                Button {
-                    showScanner = true
-                } label: {
-                    GhostActionLabel(title: "扫描", icon: "doc.viewfinder", width: nil)
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
+                    Button {
+                        showScanner = true
+                    } label: {
+                        GhostActionLabel(title: "扫描", icon: "doc.viewfinder", width: nil)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(busy)
 
-                Button {
-                    pickerMode = .ocr
-                    showPicker = true
-                } label: {
-                    GhostActionLabel(title: "识别文字", icon: "text.viewfinder", width: nil)
+                    Button {
+                        pickerMode = .ocr
+                        showPicker = true
+                    } label: {
+                        GhostActionLabel(title: model.isRecognizing ? "识别中…" : "识别文字", icon: "text.viewfinder", width: nil)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(busy)
                 }
-                .buttonStyle(.plain)
-                .disabled(busy)
-            }
-            HStack(spacing: 10) {
-                Button {
-                    pasteFromClipboard()
-                } label: {
-                    GhostActionLabel(title: "粘贴", icon: "doc.on.clipboard", width: 112)
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
+                HStack(spacing: 10) {
+                    Button {
+                        pasteFromClipboard()
+                    } label: {
+                        GhostActionLabel(title: "粘贴", icon: "doc.on.clipboard", width: 112)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(busy)
 
-                Button {
-                    model.sendDraftText()
-                } label: {
-                    PrimaryActionLabel(
-                        title: model.isSendingText ? "发送中…" : "发送",
-                        icon: "paperplane.fill",
-                        loading: model.isSendingText
-                    )
+                    Button {
+                        model.sendDraftText()
+                    } label: {
+                        PrimaryActionLabel(
+                            title: model.isSendingText ? "发送中…" : "发送",
+                            icon: "paperplane.fill",
+                            loading: model.isSendingText
+                        )
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(busy || model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .buttonStyle(.plain)
-                .disabled(model.isSendingText || model.isSendingMedia || model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if model.outboxCount > 0 {
+                    Text("待发送 \(model.outboxCount) 条")
+                        .font(.cn(12, .medium))
+                        .tracking(0.8)
+                        .foregroundStyle(Palette.muted)
+                }
             }
-            if model.outboxCount > 0 {
-                Text("待发送 \(model.outboxCount) 条")
-                    .font(.cn(12, .medium))
-                    .tracking(0.8)
-                    .foregroundStyle(Palette.muted)
-            }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 8)
+        .scrollDismissesKeyboard(.interactively)
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 editorFocused = true
@@ -110,20 +123,7 @@ struct SendView: View {
     private var header: some View {
         ZStack {
             HStack {
-                Button {
-                    model.closeSend()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))
-                        Text("返回").font(.cn(14, .semibold)).tracking(1)
-                    }
-                    .foregroundStyle(Palette.ivory)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                    .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+                BackButton { model.closeSend() }
                 Spacer()
             }
             Text("发送")

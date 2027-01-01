@@ -45,20 +45,7 @@ struct SettingsView: View {
     private var header: some View {
         ZStack {
             HStack {
-                Button {
-                    model.closeSettings()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))
-                        Text("返回").font(.cn(14, .semibold)).tracking(1)
-                    }
-                    .foregroundStyle(Palette.ivory)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                    .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+                BackButton { model.closeSettings() }
                 Spacer()
             }
             HStack(spacing: 10) {
@@ -201,7 +188,7 @@ struct SettingsView: View {
             .padding(.horizontal, 16)
             .frame(height: 52)
             divider
-            tapRow(title: "声音与触觉", value: model.hapticsEnabled ? "触觉" : "关闭") {
+            tapRow(title: "触觉反馈", value: model.hapticsEnabled ? "开启" : "关闭") {
                 model.toggleHaptics()
             }
             divider
@@ -215,7 +202,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         VStack(spacing: 0) {
-            plainRow(title: "版本", value: "0.10.0 · 体验版")
+            plainRow(title: "版本", value: "0.10.1 · 体验版")
             divider
             plainRow(title: "型号", value: "SHUNYU SY-01")
         }
@@ -223,7 +210,7 @@ struct SettingsView: View {
 
     private var footer: some View {
         VStack(spacing: 6) {
-            Text("局域网离线识别 · 音频不出本机网络")
+            Text("语音识别在局域网完成")
                 .font(.cn(11, .medium))
                 .tracking(1)
                 .foregroundStyle(Palette.muted)
@@ -243,7 +230,11 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 Text(title).font(.cn(15, .medium)).foregroundStyle(Palette.ivory)
                 Spacer()
-                Text(value).font(.cn(14, .regular)).foregroundStyle(Palette.muted)
+                Text(value)
+                    .font(.cn(14, .regular))
+                    .foregroundStyle(Palette.muted)
+                    .contentTransition(.opacity)
+                    .animation(Motion.quick, value: value)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Palette.dim)
@@ -252,7 +243,7 @@ struct SettingsView: View {
             .frame(height: 52)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.985))
     }
 
     private func plainRow(title: String, value: String) -> some View {
@@ -281,6 +272,6 @@ struct SettingsView: View {
             .frame(height: 52)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.985))
     }
 }

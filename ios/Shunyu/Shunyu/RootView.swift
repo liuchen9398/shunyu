@@ -13,6 +13,7 @@ struct ShunyuApp: App {
 struct RootView: View {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -66,10 +67,18 @@ struct RootView: View {
             MetalBackground()
             content()
         }
-        .transition(.asymmetric(
+        .transition(pageTransition)
+    }
+
+    /// 减弱动态效果时改为纯淡入淡出。
+    private var pageTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        return .asymmetric(
             insertion: .move(edge: .trailing).combined(with: .opacity),
             removal: .move(edge: .trailing).combined(with: .opacity)
-        ))
+        )
     }
 }
 
@@ -105,10 +114,12 @@ struct ToastOverlay: View {
                     .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
                     .padding(.horizontal, 28)
                     .padding(.bottom, 74)
+                    .id(model.toastSeq)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.toast)
+        .animation(Motion.panel, value: model.toastSeq)
+        .animation(Motion.state, value: model.toast)
         .allowsHitTesting(false)
     }
 }

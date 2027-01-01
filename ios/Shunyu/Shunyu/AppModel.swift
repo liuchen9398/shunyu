@@ -5,6 +5,11 @@ import SwiftUI
 import UIKit
 import Vision
 
+/// 实时电平单独用 ObservableObject 承载，避免 20Hz 的麦克风电平变化驱动整个首页重算。
+final class AudioLevelModel: ObservableObject {
+    @Published var level: Float = 0
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     // MARK: - 配对与连接
@@ -25,7 +30,12 @@ final class AppModel: ObservableObject {
     @Published var isPressing = false
     @Published var inCancelZone = false
     @Published var elapsed: TimeInterval = 0
-    @Published var level: Float = 0
+    /// 麦克风电平（独立对象，仅 Grille / LevelBars 观察）。
+    let meter = AudioLevelModel()
+    var level: Float {
+        get { meter.level }
+        set { meter.level = newValue }
+    }
     @Published var currentText = ""
     @Published var resultMode = "light"
     @Published var isCommitting = false
@@ -34,6 +44,8 @@ final class AppModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var errorKind: ErrorKind = .none
     @Published var toast = ""
+    /// 每次 toast 自增，相同文案也能重新触发出入场动画。
+    @Published var toastSeq = 0
 
     // MARK: - 设置（写入 UserDefaults）
     @Published var sendDirect: Bool {
@@ -74,6 +86,7 @@ final class AppModel: ObservableObject {
     @Published var sendDraft = ""
     @Published var isSendingText = false
     @Published var isSendingMedia = false
+    @Published var isRecognizing = false
     @Published var outbox: [OutboxItem] = []
     var outboxCount: Int { outbox.count }
 
@@ -97,7 +110,12 @@ final class AppModel: ObservableObject {
     private let discovery = BonjourDiscovery()
     private var discovering = false
     private var lastDiscoveryAt = Date.distantPast
-    private static let pageAnimation = Animation.easeInOut(duration: 0.28)
+    private static let pageAnimation = Motion.page
+    // 常驻触觉生成器（避免每次新建实例造成延迟）
+    private let hapticLight = UIImpactFeedbackGenerator(style: .light)
+    private let hapticMedium = UIImpactFeedbackGenerator(style: .medium)
+    private let hapticRigid = UIImpactFeedbackGenerator(style: .rigid)
+    private let hapticNotify = UINotificationFeedbackGenerator()
 
     private enum Keys {
         static let sendDirect = "sendDirect"
@@ -204,6 +222,7 @@ final class AppModel: ObservableObject {
 
     func bootstrap() {
         updateIdleTimer()
+        prepareHaptics()
         if pairing != nil { checkHealth() }
     }
 
@@ -569,6 +588,7 @@ final class AppModel: ObservableObject {
                     self.haptic(.error)
                     self.showToast(self.describe(error))
                 }
+
             }
         }
     }
@@ -703,6 +723,8 @@ final class AppModel: ObservableObject {
 
     func recognizeText(from image: UIImage) {
         guard let cg = image.cgImage else { return }
+        guard !isRecognizing else { return }
+        isRecognizing = true
         haptic(.light)
         Task.detached(priority: .userInitiated) { [weak self] in
             let request = VNRecognizeTextRequest()
@@ -720,6 +742,7 @@ final class AppModel: ObservableObject {
             let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.isRecognizing = false
                 if text.isEmpty {
                     self.showToast("没有可发送的文本")
                 } else {
@@ -734,29 +757,44 @@ final class AppModel: ObservableObject {
 
     func showToast(_ message: String) {
         toast = message
+        toastSeq &+= 1
         toastTask?.cancel()
+        // 时长随字数增加，长提示（如粘贴失败原因）保证读得完
+        let seconds = min(4.0, 1.9 + Double(message.count) * 0.03)
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
             if self.toast == message { self.toast = "" }
         }
+    }
+
+    func prepareHaptics() {
+        hapticLight.prepare()
+        hapticRigid.prepare()
+        hapticNotify.prepare()
     }
 
     private func haptic(_ kind: HapticKind) {
         guard hapticsEnabled else { return }
         switch kind {
         case .light:
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            hapticLight.impactOccurred()
+            hapticLight.prepare()
         case .medium:
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            hapticMedium.impactOccurred()
+            hapticMedium.prepare()
         case .rigid:
-            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            hapticRigid.impactOccurred()
+            hapticRigid.prepare()
         case .success:
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            hapticNotify.notificationOccurred(.success)
+            hapticNotify.prepare()
         case .error:
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            hapticNotify.notificationOccurred(.error)
+            hapticNotify.prepare()
         case .warning:
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            hapticNotify.notificationOccurred(.warning)
+            hapticNotify.prepare()
         }
     }
 
@@ -1155,14 +1193,18 @@ final class AppModel: ObservableObject {
         let db = r.averagePower(forChannel: 0)
         let norm = max(0, min(1, (db + 50) / 50))
         let raw = Float(max(0.1, norm))
-        // 快起慢落：让电平条与喇叭背光平滑跟随音量，保留一点余韵
-        if raw > level {
-            level += (raw - level) * 0.65
-        } else {
-            level += (raw - level) * 0.16
+        // 快起慢落：让电平条与喇叭背光平滑跟随音量，保留一点余韵。
+        // 只写 AudioLevelModel，不触发 AppModel 的 objectWillChange（首页不跟着 20Hz 重算）。
+        let cur = meter.level
+        let next = raw > cur ? cur + (raw - cur) * 0.65 : cur + (raw - cur) * 0.16
+        meter.level = next
+        // 计时只按整秒发布，避免 20Hz 刷新“00:0x”文本
+        let now = Date().timeIntervalSince(recordingStart)
+        let secs = floor(now)
+        if secs != elapsed {
+            elapsed = secs
         }
-        elapsed = Date().timeIntervalSince(recordingStart)
-        if elapsed >= recordLimit {
+        if now >= recordLimit {
             finishRecordingAndUpload()
         }
     }
@@ -1194,7 +1236,7 @@ final class AppModel: ObservableObject {
 
     private func finishRecordingAndUpload() {
         guard phase == .recording else { return }
-        let duration = elapsed
+        let duration = max(elapsed, Date().timeIntervalSince(recordingStart))
         let url = recordingURL
         stopTimer()
         recorder?.stop()

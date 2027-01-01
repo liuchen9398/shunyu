@@ -36,25 +36,12 @@ struct HistoryView: View {
     private var header: some View {
         ZStack {
             HStack {
-                Button {
-                    model.closeHistory()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))
-                        Text("返回").font(.cn(14, .semibold)).tracking(1)
-                    }
-                    .foregroundStyle(Palette.ivory)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                    .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+                BackButton { model.closeHistory() }
                 Spacer()
             }
             HStack(spacing: 10) {
-                Text("历史记录").font(.cn(22, .bold)).tracking(3).foregroundStyle(Palette.ivory)
-                Text("HISTORY").font(.tech(10, .semibold)).tracking(2.6).foregroundStyle(Palette.brass)
+                Text("记录").font(.cn(22, .bold)).tracking(3).foregroundStyle(Palette.ivory)
+                Text("LOG").font(.tech(10, .semibold)).tracking(2.6).foregroundStyle(Palette.brass)
             }
         }
         .frame(height: 44)
@@ -88,7 +75,7 @@ struct HistoryView: View {
                 Image(systemName: "clock")
                     .font(.system(size: 26, weight: .medium))
                     .foregroundStyle(Palette.dim)
-                Text("暂无历史记录")
+                Text("暂无记录")
                     .font(.cn(14, .medium))
                     .tracking(1)
                     .foregroundStyle(Palette.muted)
@@ -126,6 +113,7 @@ struct HistoryView: View {
                     .lineSpacing(4)
                     .foregroundStyle(Palette.ivory)
                     .multilineTextAlignment(.leading)
+                    .lineLimit(6)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(14)
@@ -141,7 +129,7 @@ struct HistoryView: View {
             )
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.985))
     }
 
     private var clearButton: some View {
@@ -157,7 +145,7 @@ struct HistoryView: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.red.opacity(0.35), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
         .padding(.top, 4)
     }
 

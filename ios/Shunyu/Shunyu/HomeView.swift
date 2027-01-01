@@ -9,34 +9,48 @@ struct HomeView: View {
     private var compact: Bool { model.phase == .preview && previewFocused }
 
     var body: some View {
-        VStack(spacing: 0) {
-            TopBarView()
-            if !compact {
-                GrilleView(isRecording: model.phase == .recording, level: model.level, canceling: model.inCancelZone)
+        GeometryReader { geo in
+            // 基准布局约 758pt 高；可用高度不足（SE / mini / 键盘弹出）时按比例压缩格栅、显示屏与 PTT。
+            let available = geo.size.height
+            let fitScale: CGFloat = min(1, max(0.74, (available - 210) / 554))
+            let displayHeight: CGFloat = compact ? max(120, available - 172) : 170 * fitScale
+            VStack(spacing: 0) {
+                TopBarView()
+                if !compact {
+                    GrilleView(
+                        isRecording: model.phase == .recording,
+                        meter: model.meter,
+                        canceling: model.inCancelZone,
+                        height: 152 * fitScale
+                    )
                     .padding(.top, 6)
+                }
+                StatusLineView()
+                    .padding(.top, 14)
+                DisplayCardView(previewFocused: $previewFocused, height: displayHeight)
+                    .padding(.top, 14)
+                ActionAreaView()
+                    .padding(.top, 14)
+                    .frame(height: 60, alignment: .center)
+                Spacer(minLength: 0)
+                if !compact {
+                    PTTZoneView(size: 232 * fitScale)
+                    Text(model.pttCaption)
+                        .font(.cn(12.5, .medium))
+                        .tracking(0.8)
+                        .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
+                        .contentTransition(.opacity)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
+                        .animation(Motion.quick, value: model.inCancelZone)
+                }
             }
-            StatusLineView()
-                .padding(.top, 14)
-            DisplayCardView(previewFocused: $previewFocused)
-                .padding(.top, 14)
-            ActionAreaView()
-                .padding(.top, 14)
-                .frame(height: 60, alignment: .center)
-            Spacer(minLength: 0)
-            if !compact {
-                PTTZoneView()
-                Text(model.pttCaption)
-                    .font(.cn(12.5, .medium))
-                    .tracking(0.8)
-                    .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .padding(.horizontal, 24)
-        .animation(.easeInOut(duration: 0.18), value: compact)
+        .animation(Motion.panel, value: compact)
     }
 }
 
@@ -83,8 +97,10 @@ struct TopBarView: View {
                     )
                     .overlay(Circle().stroke(Palette.line, lineWidth: 1))
                     .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 6)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .disabled(model.isPressing || model.phase == .recording || model.phase == .processing)
             .accessibilityLabel("发送")
         }
@@ -118,13 +134,14 @@ struct ScrewView: View {
 
 struct GrilleView: View {
     let isRecording: Bool
-    var level: Float = 0
+    @ObservedObject var meter: AudioLevelModel
     var canceling: Bool = false
+    var height: CGFloat = 152
 
     /// 录音时随音量变化的暖光强度（0–0.85）；停止或取消区为 0。
     private var glow: Double {
         guard isRecording, !canceling else { return 0 }
-        return Double(min(0.85, max(0, (level - 0.08) / 0.72)))
+        return Double(min(0.85, max(0, (meter.level - 0.08) / 0.72)))
     }
 
     var body: some View {
@@ -140,7 +157,7 @@ struct GrilleView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(Color(hex: 0x1a211c))
                 .overlay(
-                    GrilleMesh(isRecording: isRecording, level: level, canceling: canceling)
+                    GrilleMesh(isRecording: isRecording, level: meter.level, canceling: canceling)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 )
                 .overlay(
@@ -167,9 +184,11 @@ struct GrilleView: View {
                 .padding(.bottom, 15)
             rivets
         }
-        .frame(height: 152)
+        .frame(height: height)
         .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 10)
         .shadow(color: Palette.amber.opacity(glow * 0.36), radius: 16, x: 0, y: 5)
+        .animation(Motion.quick, value: canceling)
+        .animation(Motion.quick, value: isRecording)
     }
 
     private var txBadge: some View {
@@ -378,13 +397,25 @@ struct StatusLineView: View {
                         .tracking(0.3)
                         .foregroundStyle(Palette.ivorySoft)
                         .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle(scale: 0.98))
+            .padding(.vertical, -11)
             Spacer(minLength: 6)
             rightBadge
+                .id(model.phase)
+                .transition(.opacity)
         }
         .frame(height: 22)
+        .animation(Motion.state, value: model.phase)
+        .animation(Motion.state, value: model.connected)
+        .animation(Motion.state, value: model.connecting)
+        .animation(Motion.state, value: model.pairingInvalid)
+        .animation(Motion.state, value: model.pcPaused)
+        .animation(Motion.state, value: model.connectionText)
     }
 
     private var statusColor: Color {
@@ -405,6 +436,8 @@ struct StatusLineView: View {
                     .tracking(1.2)
                     .foregroundStyle(Palette.red)
                     .frame(width: 44, alignment: .trailing)
+                    .contentTransition(.numericText())
+                    .animation(Motion.state, value: model.elapsed)
             }
         case .processing:
             HStack(spacing: 10) {
@@ -461,6 +494,7 @@ struct StatusLineView: View {
 struct DisplayCardView: View {
     @EnvironmentObject var model: AppModel
     var previewFocused: FocusState<Bool>.Binding
+    var height: CGFloat = 170
 
     var body: some View {
         GlassCard(cornerRadius: 28) {
@@ -491,17 +525,20 @@ struct DisplayCardView: View {
                     }
                     .frame(height: 16)
                     bodyContent
+                        .id(model.phase)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(.top, 15)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 10)
             }
-            .frame(height: 170)
+            .frame(height: height)
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
-        .frame(height: 170)
-        .animation(.easeInOut(duration: 0.2), value: model.phase)
+        .frame(height: height)
+        .animation(Motion.state, value: model.phase)
+        .animation(Motion.quick, value: model.inCancelZone)
     }
 
     private var tagText: String {
@@ -554,7 +591,8 @@ struct DisplayCardView: View {
                     .font(.cn(23, .semibold))
                     .tracking(3)
                     .foregroundStyle(model.inCancelZone ? Palette.amberHi : Palette.ivory)
-                LevelBarsView(level: model.level, active: !model.inCancelZone)
+                    .contentTransition(.opacity)
+                LevelBarsView(meter: model.meter, active: !model.inCancelZone)
                     .frame(height: 24)
                     .padding(.top, 11)
                     .padding(.bottom, 7)
@@ -562,6 +600,7 @@ struct DisplayCardView: View {
                     .font(.cn(11.5, .medium))
                     .tracking(1)
                     .foregroundStyle(model.inCancelZone ? Palette.amber : Palette.muted)
+                    .contentTransition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -646,7 +685,7 @@ struct DisplayCardView: View {
 }
 
 struct LevelBarsView: View {
-    let level: Float
+    @ObservedObject var meter: AudioLevelModel
     let active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -658,7 +697,7 @@ struct LevelBarsView: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !active || reduceMotion)) { timeline in
             Canvas { context, size in
                 let t = timeline.date.timeIntervalSinceReferenceDate
-                let lv = CGFloat(max(0.08, min(1, level)))
+                let lv = CGFloat(max(0.08, min(1, meter.level)))
                 let animating = active && !reduceMotion
                 let energy: CGFloat = animating ? (0.14 + 0.86 * lv) : (active ? (0.28 + 0.52 * lv) : 0.42)
                 let count = Self.pattern.count
@@ -706,24 +745,27 @@ struct ActionAreaView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        Group {
-            switch model.phase {
-            case .idle:
-                if model.isPressing {
-                    Color.clear.frame(height: 46)
-                } else {
+        ZStack {
+            Group {
+                switch model.phase {
+                case .idle:
                     ModeSelectorView()
+                        .opacity(model.isPressing ? 0 : 1)
+                        .allowsHitTesting(!model.isPressing)
+                case .preview:
+                    PreviewActionsView()
+                case .error:
+                    ErrorActionsView()
+                default:
+                    Color.clear.frame(height: 46)
                 }
-            case .preview:
-                PreviewActionsView()
-            case .error:
-                ErrorActionsView()
-            default:
-                Color.clear.frame(height: 46)
             }
+            .id(model.phase)
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
         }
         .frame(maxWidth: .infinity)
-        .animation(.easeInOut(duration: 0.22), value: model.phase)
+        .animation(Motion.state, value: model.phase)
+        .animation(Motion.quick, value: model.isPressing)
     }
 }
 
@@ -769,8 +811,9 @@ struct ModeSelectorView: View {
                     )
             )
             .shadow(color: selected ? Color.black.opacity(0.35) : Color.clear, radius: 4, x: 0, y: 3)
+            .animation(Motion.tap, value: selected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.98))
         .frame(maxWidth: .infinity)
     }
 }
@@ -833,7 +876,7 @@ struct PreviewActionsView: View {
             } label: {
                 GhostActionLabel(title: "重说", icon: "arrow.counterclockwise", width: 128)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .disabled(model.isCommitting)
 
             Button {
@@ -841,7 +884,7 @@ struct PreviewActionsView: View {
             } label: {
                 PrimaryActionLabel(title: model.isCommitting ? "发送中…" : "发送", icon: "arrow.right.to.line", loading: model.isCommitting)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .disabled(model.isCommitting || model.currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .frame(maxWidth: .infinity)
@@ -859,7 +902,7 @@ struct ErrorActionsView: View {
                 } label: {
                     PrimaryActionLabel(title: "重新扫码配对", icon: "qrcode.viewfinder")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
             } else if model.canRetry {
                 HStack(spacing: 10) {
                     Button {
@@ -867,13 +910,13 @@ struct ErrorActionsView: View {
                     } label: {
                         GhostActionLabel(title: "重说", icon: "arrow.counterclockwise", width: 128)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                     Button {
                         model.retryLastAction()
                     } label: {
                         PrimaryActionLabel(title: "重试", icon: "arrow.clockwise")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                 }
             } else {
                 Button {
@@ -881,7 +924,7 @@ struct ErrorActionsView: View {
                 } label: {
                     GhostActionLabel(title: "重说", icon: "arrow.counterclockwise")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
             }
         }
         .frame(maxWidth: .infinity)
@@ -892,6 +935,7 @@ struct ErrorActionsView: View {
 
 struct PTTZoneView: View {
     @EnvironmentObject var model: AppModel
+    var size: CGFloat = 232
 
     var body: some View {
         ZStack {
@@ -907,9 +951,9 @@ struct PTTZoneView: View {
                 .disabled(model.isPressing)
             }
             .padding(.horizontal, 22)
-            PTTButtonView()
+            PTTButtonView(scale: size / 232)
         }
-        .frame(height: 232)
+        .frame(height: size)
     }
 }
 
@@ -942,7 +986,7 @@ struct SideButtonView: View {
                     .foregroundStyle(Palette.muted)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle(scale: 0.94))
         .offset(y: 9)
     }
 }

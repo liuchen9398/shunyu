@@ -11,10 +11,13 @@ struct PairingView: View {
     let mode: PairingMode
 
     @EnvironmentObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cameraStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var scanMessage: String = ""
     @State private var lastScan: String = ""
     @State private var showManual: Bool = false
+    @State private var scanLineDown: Bool = false
     @State private var manualHost: String = ""
     @State private var manualPort: String = "17890"
     @State private var manualToken: String = ""
@@ -30,16 +33,24 @@ struct PairingView: View {
                 scannerCard
                 if !scanMessage.isEmpty {
                     hintBlock
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 manualSection
             }
             .padding(.horizontal, 24)
             .padding(.top, 10)
             .padding(.bottom, 34)
+            .animation(Motion.state, value: scanMessage)
         }
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { prefill() }
+        .onAppear {
+            prefill()
+            refreshCameraStatus()
+        }
         .task { await prepareCamera() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshCameraStatus() }
+        }
     }
 
     // MARK: - 顶部
@@ -49,23 +60,7 @@ struct PairingView: View {
         if mode == .reScan {
             ZStack {
                 HStack {
-                    Button {
-                        model.closeRescanPairing()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 14, weight: .bold))
-                            Text("返回")
-                                .font(.cn(14, .semibold))
-                                .tracking(1)
-                        }
-                        .foregroundStyle(Palette.ivory)
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
-                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
+                    BackButton { model.closeRescanPairing() }
                     Spacer()
                 }
                 Text("重新扫码配对")
@@ -145,7 +140,20 @@ struct PairingView: View {
                     .stroke(Palette.ivory.opacity(0.9), lineWidth: 2.5)
                     .frame(width: 196, height: 196)
                     .shadow(color: Palette.amber.opacity(0.22), radius: 10)
+                    .overlay(alignment: .top) {
+                        if !reduceMotion {
+                            LinearGradient(
+                                colors: [Palette.amber.opacity(0), Palette.amber.opacity(0.9), Palette.amber.opacity(0)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 168, height: 2)
+                            .offset(y: scanLineDown ? 184 : 12)
+                            .animation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true), value: scanLineDown)
+                        }
+                    }
                     .allowsHitTesting(false)
+                    .onAppear { scanLineDown = true }
             } else {
                 cameraPlaceholder
             }
@@ -191,8 +199,10 @@ struct PairingView: View {
                         .padding(.horizontal, 18)
                         .frame(height: 36)
                         .background(Capsule().fill(Palette.amber))
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
                 .padding(.top, 4)
             }
         }
@@ -220,8 +230,9 @@ struct PairingView: View {
                     Text(showManual ? "收起手动输入" : "手动输入连接信息")
                         .font(.cn(13, .semibold))
                         .tracking(0.5)
-                    Image(systemName: showManual ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .bold))
+                        .rotationEffect(.degrees(showManual ? 180 : 0))
                 }
                 .foregroundStyle(Palette.brassHi)
                 .frame(maxWidth: .infinity)
@@ -229,7 +240,7 @@ struct PairingView: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.line, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
 
             if showManual {
                 GlassCard(cornerRadius: 22) {
@@ -257,11 +268,12 @@ struct PairingView: View {
                         } label: {
                             PrimaryActionLabel(title: "保存并连接", icon: "link")
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableButtonStyle())
                         .padding(.top, 2)
                     }
                     .padding(14)
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -281,6 +293,14 @@ struct PairingView: View {
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             cameraStatus = granted ? .authorized : .denied
         } else {
+            cameraStatus = status
+        }
+    }
+
+    /// 从系统设置返回后刷新相机权限状态（无需退出重进）。
+    private func refreshCameraStatus() {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status != .notDetermined {
             cameraStatus = status
         }
     }

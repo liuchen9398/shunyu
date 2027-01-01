@@ -44,3 +44,47 @@ extension Font {
         .system(size: size, weight: weight, design: .monospaced)
     }
 }
+
+/// 统一动效曲线：按压回弹、状态切换、手势反馈、页面转场。
+enum Motion {
+    static let tap = Animation.spring(response: 0.25, dampingFraction: 0.8)
+    static let state = Animation.easeInOut(duration: 0.2)
+    static let quick = Animation.easeInOut(duration: 0.16)
+    static let page = Animation.easeInOut(duration: 0.28)
+    static let panel = Animation.spring(response: 0.34, dampingFraction: 0.86)
+}
+
+/// 全 App 统一的按压反馈（scale + opacity）。
+struct PressableButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .animation(Motion.tap, value: configuration.isPressed)
+    }
+}
+
+/// 二级页面左上角返回按钮（视觉 36pt，命中区扩到 44pt）。
+struct BackButton: View {
+    var title: String = "返回"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left").font(.system(size: 14, weight: .bold))
+                Text(title).font(.cn(14, .semibold)).tracking(1)
+            }
+            .foregroundStyle(Palette.ivory)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+}
