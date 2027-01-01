@@ -470,7 +470,10 @@ fn primary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> eg
         v.widgets.active.weak_bg_fill = pal.accent_hover;
         v.widgets.active.bg_fill = pal.accent_hover;
         v.widgets.active.bg_stroke = Stroke::NONE;
-        ui.add(egui::Button::new(icon_job(icon, text, pal.on_accent, 14.0)))
+        ui.add(
+            egui::Button::new(icon_job(icon, text, pal.on_accent, 14.0))
+                .wrap_mode(egui::text::TextWrapMode::Extend),
+        )
     })
     .inner
 }
@@ -481,7 +484,10 @@ fn secondary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> 
         v.widgets.inactive.weak_bg_fill = pal.control;
         v.widgets.inactive.bg_fill = pal.control;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
-        ui.add(egui::Button::new(icon_job(icon, text, pal.text, 13.5)))
+        ui.add(
+            egui::Button::new(icon_job(icon, text, pal.text, 13.5))
+                .wrap_mode(egui::text::TextWrapMode::Extend),
+        )
     })
     .inner
 }
@@ -500,7 +506,10 @@ fn danger_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> egu
         v.widgets.active.weak_bg_fill = bg_h;
         v.widgets.active.bg_fill = bg_h;
         v.widgets.active.bg_stroke = Stroke::new(1.0, pal.red);
-        ui.add(egui::Button::new(icon_job(icon, text, pal.red, 13.5)))
+        ui.add(
+            egui::Button::new(icon_job(icon, text, pal.red, 13.5))
+                .wrap_mode(egui::text::TextWrapMode::Extend),
+        )
     })
     .inner
 }
@@ -603,7 +612,13 @@ impl ShunyuApp {
         {
             let tx = bg_tx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(fw_port)));
+                // 启动瞬间系统可能仍在初始化网络/防火墙，首检失败时稍后重试一次
+                let ok = crate::firewall::firewall_rule_exists(fw_port);
+                if !ok {
+                    std::thread::sleep(Duration::from_millis(1200));
+                }
+                let ok = ok || crate::firewall::firewall_rule_exists(fw_port);
+                let _ = tx.send(BgMsg::FwExists(ok));
             });
         }
         let cfg = rt.config();
@@ -664,6 +679,17 @@ impl ShunyuApp {
         }
         if pane == Pane::Pairing && self.ips.is_empty() {
             self.refresh_ips();
+        }
+        if pane == Pane::Pairing {
+            // 进入配对页时重新检查防火墙（启动瞬间的检测可能失败或规则之后才添加）
+            let port = self.rt.config().port;
+            self.fw_port = port;
+            if self.fw_exists != Some(true) && !self.fw_busy {
+                let tx = self.bg_tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(port)));
+                });
+            }
         }
         if pane == Pane::Settings {
             if let Ok(cfg) = Ok::<_, ()>(self.rt.config()) {
@@ -1261,7 +1287,7 @@ impl ShunyuApp {
         ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(382.0);
+                    ui.set_width(404.0);
                     card(ui, &pal, |ui, pal| {
                         section_label(ui, pal, "电脑网络");
                         ui.horizontal(|ui| {
@@ -2172,7 +2198,7 @@ pub fn run(runtime: Arc<Runtime>, shared: Arc<SharedUi>, minimized: bool) -> efr
             .with_title(crate::tray::WINDOW_TITLE)
             .with_app_id("shunyu.native")
             .with_inner_size([1060.0, 730.0])
-            .with_min_inner_size([1020.0, 640.0])
+            .with_min_inner_size([1040.0, 640.0])
             .with_icon(Arc::new(icon))
             .with_visible(!minimized),
         ..Default::default()
