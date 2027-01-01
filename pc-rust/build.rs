@@ -4,6 +4,12 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=VERSION");
+    println!("cargo:rerun-if-changed=assets/shunyu.ico");
+    let icon = std::env::current_dir()
+        .map(|d| d.join("assets").join("shunyu.ico"))
+        .unwrap_or_else(|_| PathBuf::from("assets/shunyu.ico"))
+        .to_string_lossy()
+        .replace('\\', "/");
     let version = std::fs::read_to_string("VERSION")
         .expect("pc-rust/VERSION not found")
         .trim()
@@ -21,6 +27,7 @@ fn main() {
     }
     let rc = format!(
         r#"#include <winver.h>
+1 ICON "{icon}"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION {csv}

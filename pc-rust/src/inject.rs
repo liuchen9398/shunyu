@@ -18,10 +18,153 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextW, GetWindowThreadProcessId,
+    SendMessageTimeoutW, GUITHREADINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK,
 };
 
 const CF_UNICODETEXT: u32 = 13;
+/// `EM_GETPASSWORDCHAR`（Win32 编辑控件：返回非 0 表示密码输入框）。
+const EM_GETPASSWORDCHAR: u32 = 0x00D2;
+
+/// 敏感程序（密码管理器、Windows 登录/凭据界面）：不自动粘贴，文本只进入记录/待发送。
+const SENSITIVE_PROCESSES: &[&str] = &[
+    "keepass.exe",
+    "keepassxc.exe",
+    "1password.exe",
+    "bitwarden.exe",
+    "lastpass.exe",
+    "dashlane.exe",
+    "keeper.exe",
+    "enpass.exe",
+    "roboform.exe",
+    "logonui.exe",
+    "lockapp.exe",
+    "consent.exe",
+    "credentialuibroker.exe",
+];
+
+pub fn is_sensitive_process(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    !n.is_empty() && SENSITIVE_PROCESSES.iter().any(|p| *p == n)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Protection {
+    /// `password_field` / `sensitive_process` / `elevated_target` / `secure_desktop`。
+    pub code: &'static str,
+    pub detail: String,
+}
+
+fn protection_detail(code: &str, fg: &ForegroundInfo) -> String {
+    match code {
+        "password_field" => "目标窗口是密码输入框，已跳过自动粘贴".to_string(),
+        "sensitive_process" => {
+            let name = if !fg.process.is_empty() { fg.process.as_str() } else { "敏感程序" };
+            format!("目标窗口属于敏感程序（{name}），已跳过自动粘贴")
+        }
+        "elevated_target" => {
+            let name = if !fg.process.is_empty() {
+                fg.process.as_str()
+            } else if !fg.title.is_empty() {
+                fg.title.as_str()
+            } else {
+                "管理员程序"
+            };
+            format!("目标窗口（{name}）以管理员身份运行，已跳过自动粘贴")
+        }
+        _ => "当前没有可粘贴的焦点窗口，已跳过自动粘贴".to_string(),
+    }
+}
+
+fn protection_kind(
+    foreground_present: bool,
+    process: &str,
+    elevated: Option<bool>,
+    self_elevated: bool,
+    password: bool,
+) -> Option<&'static str> {
+    if !foreground_present {
+        return Some("secure_desktop");
+    }
+    if is_sensitive_process(process) {
+        return Some("sensitive_process");
+    }
+    if elevated == Some(true) && !self_elevated {
+        return Some("elevated_target");
+    }
+    if password {
+        return Some("password_field");
+    }
+    None
+}
+
+fn window_class(hwnd: *mut c_void) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+/// 焦点控件检查：无焦点（桌面等）→ `secure_desktop`；标准密码输入框 → `password_field`。
+fn focus_protection(hwnd: *mut c_void) -> Option<&'static str> {
+    let mut pid: u32 = 0;
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if tid == 0 {
+        return None;
+    }
+    let mut gti: GUITHREADINFO = unsafe { std::mem::zeroed() };
+    gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    let ok = unsafe { GetGUIThreadInfo(tid, &mut gti) };
+    if ok == 0 {
+        return None;
+    }
+    if gti.hwndFocus.is_null() {
+        return Some("secure_desktop");
+    }
+    let mut result: usize = 0;
+    let r = unsafe {
+        SendMessageTimeoutW(
+            gti.hwndFocus,
+            EM_GETPASSWORDCHAR,
+            0,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            120,
+            &mut result,
+        )
+    };
+    if r != 0 && result != 0 {
+        Some("password_field")
+    } else {
+        None
+    }
+}
+
+/// 粘贴保护：密码框 / 敏感程序 / 管理员窗口 / 安全桌面（无焦点）不自动粘贴。
+fn detect_protection() -> Option<Protection> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    let fg = get_foreground_info();
+    if hwnd.is_null() {
+        return Some(Protection {
+            code: "secure_desktop",
+            detail: protection_detail("secure_desktop", &fg),
+        });
+    }
+    let elevated = if fg.pid != 0 { is_process_elevated(fg.pid) } else { None };
+    let mut kind = protection_kind(true, &fg.process, elevated, is_self_elevated(), false);
+    if kind.is_none() {
+        let cls = window_class(hwnd);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+            kind = Some("secure_desktop");
+        } else {
+            kind = focus_protection(hwnd);
+        }
+    }
+    kind.map(|code| Protection { code, detail: protection_detail(code, &fg) })
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ForegroundInfo {
@@ -327,6 +470,20 @@ pub fn inject_text(
             "detail": "没有可粘贴的文本", "message": "没有可粘贴的文本"
         });
     }
+    if let Some(p) = detect_protection() {
+        let fg = get_foreground_info();
+        let detail = p.detail;
+        return json!({
+            "ok": false,
+            "method": "protected",
+            "error": "protected",
+            "protection": p.code,
+            "detail": detail.clone(),
+            "message": detail,
+            "foreground": {"title": fg.title, "process": fg.process, "pid": fg.pid},
+            "clipboard_fallback": false
+        });
+    }
     let mut notes: Vec<String> = Vec::new();
     let mut old: Option<String> = None;
     let mut wrote_clipboard = false;
@@ -421,4 +578,32 @@ pub fn inject_text(
         res["fallback_reason"] = json!(notes.join("；"));
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_process_and_protection_priority() {
+        assert!(is_sensitive_process("KeePassXC.exe"));
+        assert!(is_sensitive_process(" 1password.exe "));
+        assert!(is_sensitive_process("LogonUI.exe"));
+        assert!(!is_sensitive_process("notepad.exe"));
+        assert!(!is_sensitive_process(""));
+
+        assert_eq!(protection_kind(false, "notepad.exe", None, false, false), Some("secure_desktop"));
+        assert_eq!(protection_kind(true, "KeePass.exe", Some(true), false, false), Some("sensitive_process"));
+        assert_eq!(protection_kind(true, "app.exe", Some(true), false, false), Some("elevated_target"));
+        // 瞬语自身已提权时不再按管理员窗口拦截
+        assert_eq!(protection_kind(true, "app.exe", Some(true), true, false), None);
+        assert_eq!(protection_kind(true, "app.exe", Some(false), false, true), Some("password_field"));
+        assert_eq!(protection_kind(true, "app.exe", Some(false), false, false), None);
+
+        let fg = ForegroundInfo { title: "t".into(), process: "KeePassXC.exe".into(), pid: 1 };
+        assert!(protection_detail("sensitive_process", &fg).contains("KeePassXC.exe"));
+        assert!(protection_detail("password_field", &fg).contains("密码"));
+        assert!(protection_detail("elevated_target", &fg).contains("管理员"));
+        assert!(protection_detail("secure_desktop", &fg).contains("焦点窗口"));
+    }
 }

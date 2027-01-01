@@ -244,6 +244,36 @@ async fn cancel(State(rt): State<Arc<Runtime>>, headers: HeaderMap, body: Bytes)
     json_resp(200, rt.process_cancel(&id))
 }
 
+async fn inbox_list(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    let items: Vec<Value> = rt
+        .inbox_list()
+        .into_iter()
+        .map(|it| {
+            json!({
+                "id": it.id,
+                "kind": it.kind,
+                "name": it.name,
+                "size": it.size,
+                "ts": it.ts,
+                "pasted": it.pasted,
+            })
+        })
+        .collect();
+    json_resp(200, json!({"ok": true, "items": items}))
+}
+
+async fn inbox_clear(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Response {
+    if let Some(e) = auth(&rt, &headers) {
+        return e;
+    }
+    let cleared = rt.clear_inbox();
+    log::info!(target: "shunyu", "[inbox] 已清空收件箱（{cleared} 项）");
+    json_resp(200, json!({"ok": true, "cleared": cleared}))
+}
+
 async fn fallback() -> Response {
     err(404, "not_found", "接口不存在")
 }
@@ -257,6 +287,7 @@ pub fn build_router(runtime: Arc<Runtime>) -> Router {
         .route("/api/media", post(media))
         .route("/api/commit", post(commit))
         .route("/api/cancel", post(cancel))
+        .route("/api/inbox", get(inbox_list).delete(inbox_clear))
         .fallback(fallback)
         .layer(DefaultBodyLimit::disable())
         .with_state(runtime)
@@ -303,6 +334,7 @@ pub fn spawn_http(runtime: Arc<Runtime>, host: String, port: u16) {
                 let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
                 log::info!(target: "shunyu", "[http] HTTP 服务已启动 {host_thread}:{actual_port}");
                 set_server_state(&rt_thread, true, None, &host_thread, actual_port);
+                rt_thread.start_mdns(actual_port);
                 let app = build_router(rt_thread.clone());
                 if let Err(e) = axum::serve(listener, app).await {
                     log::error!(target: "shunyu", "[http] 服务异常退出: {e}");
@@ -455,10 +487,10 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.9."));
+        assert!(v["version"].as_str().unwrap().starts_with("0.10."));
         assert_eq!(
             v["features"],
-            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"])
+            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api", "mdns"])
         );
         assert_eq!(v["llm"]["enabled"], false);
         assert_eq!(v["llm"]["model"], "qwen2.5-0.5b-instruct-q4_k_m");
@@ -939,6 +971,74 @@ mod tests {
     }
 
     #[test]
+    fn inbox_api_lists_and_clears_media() {
+        let env = start_env();
+        let (st, v) = j(env.port, "GET", "/api/inbox", None, &[], b"");
+        assert_eq!(st, 401);
+        assert_eq!(v["error"], "bad_token");
+        let (st, v) = j(env.port, "GET", "/api/inbox", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["items"], json!([]));
+
+        // 上传 PDF 与 PNG（dry_run 不写剪贴板）
+        let (st, v1) = j(
+            env.port,
+            "POST",
+            "/api/media?paste=0",
+            Some(TOKEN),
+            &[("Content-Type", "application/pdf"), ("X-File-Name", "doc.pdf")],
+            b"%PDF-1.4",
+        );
+        assert_eq!(st, 200);
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let (st, v2) = j(
+            env.port,
+            "POST",
+            "/api/media?paste=1",
+            Some(TOKEN),
+            &[("Content-Type", "image/png"), ("X-File-Name", "shot.png")],
+            &png,
+        );
+        assert_eq!(st, 200);
+
+        let (st, v) = j(env.port, "GET", "/api/inbox", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        // 最新在前；不暴露本地路径
+        assert_eq!(items[0]["id"], v2["id"]);
+        assert_eq!(items[0]["kind"], "image");
+        assert_eq!(items[0]["name"], "shot.png");
+        assert_eq!(items[0]["size"].as_u64(), Some(png.len() as u64));
+        assert_eq!(items[0]["pasted"], false);
+        assert!(items[0].get("path").is_none());
+        assert!(items[0].get("file").is_none());
+        assert!(items[0]["ts"].is_number());
+        assert_eq!(items[1]["id"], v1["id"]);
+        assert_eq!(items[1]["kind"], "pdf");
+        assert_eq!(items[1]["name"], "doc.pdf");
+        assert!(env.dir.join("inbox.json").is_file());
+
+        // 清空需鉴权；清空后索引为空且收件目录无文件
+        let (st, v) = j(env.port, "DELETE", "/api/inbox", None, &[], b"");
+        assert_eq!(st, 401);
+        let (st, v) = j(env.port, "DELETE", "/api/inbox", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["cleared"], 2);
+        let (st, v) = j(env.port, "GET", "/api/inbox", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(v["items"], json!([]));
+        let left: Vec<_> = std::fs::read_dir(env.dir.join("inbox")).unwrap().flatten().collect();
+        assert!(left.is_empty());
+    }
+
+    #[test]
     fn reload_rules_and_templates() {
         let env = start_env();
         std::fs::write(
@@ -1197,7 +1297,7 @@ mod tests {
         let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
         assert_eq!(
             h["features"],
-            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"])
+            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api", "mdns"])
         );
         assert_eq!(h["online"]["enabled"], true);
         assert_eq!(h["online"]["provider"], "custom");

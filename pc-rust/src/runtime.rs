@@ -2,6 +2,7 @@
 
 use crate::asr::{self, AsrEngine, AudioError, SherpaAsr, LONG_AUDIO_MAX_SECONDS};
 use crate::config::{self, Config, VERSION};
+use crate::inbox::{InboxItem, InboxStore};
 use crate::inject;
 use crate::llm;
 use crate::online;
@@ -95,6 +96,10 @@ pub struct Runtime {
     pub llm: Arc<llm::LlmService>,
     /// 第三层：在线 API 大模型整理（可选，默认关闭；Key 存 Windows 凭据管理器）。
     pub online: online::OnlineService,
+    /// 收件箱（手机投送的图片/PDF 索引，与历史记录统一展示）。
+    inbox: Mutex<InboxStore>,
+    /// 局域网 mDNS 广播（`_shunyu._tcp.local.`，仅名称/版本/端口）。
+    mdns: Mutex<Option<crate::discovery::MdnsService>>,
     pub server_state: Mutex<ServerState>,
 }
 
@@ -174,6 +179,8 @@ impl Runtime {
         let paused = config.paused;
         let llm = Arc::new(llm::LlmService::new(data_dir.clone()));
         let online = online::OnlineService::new(data_dir.clone());
+        let inbox_dir = data_dir.join("inbox");
+        let inbox = InboxStore::new(data_dir.join("inbox.json"), inbox_dir);
         let rt = Arc::new(Self {
             config_file,
             data_dir,
@@ -190,6 +197,8 @@ impl Runtime {
             model_cv: Condvar::new(),
             llm,
             online,
+            inbox: Mutex::new(inbox),
+            mdns: Mutex::new(None),
             server_state: Mutex::new(ServerState::default()),
         });
         if async_load {
@@ -220,6 +229,16 @@ impl Runtime {
             let cfg = self.config.read().unwrap();
             (cfg.model_dir.clone(), cfg.num_threads, cfg.warmup)
         };
+        if !std::path::Path::new(&model_dir).is_dir() {
+            let msg = format!("模型目录不存在：{}（请检查 config.json 的 model_dir）", model_dir);
+            log::error!(target: "shunyu", "模型加载失败: {msg}");
+            let mut st = self.model.lock().unwrap();
+            st.ready = false;
+            st.loading = false;
+            st.error = Some(msg);
+            self.model_cv.notify_all();
+            return;
+        }
         log::info!(target: "shunyu", "加载 SenseVoiceSmall 模型 ...");
         match SherpaAsr::new(&model_dir, threads) {
             Ok(mut asr) => {
@@ -323,9 +342,61 @@ impl Runtime {
         Ok(new_cfg)
     }
 
-    /// 退出前停止本地润色子进程（常驻 llama-server）。
+    /// 退出前停止本地润色子进程（常驻 llama-server）与 mDNS 广播。
     pub fn shutdown(&self) {
         self.llm.stop();
+        if let Ok(mut m) = self.mdns.lock() {
+            let _ = m.take();
+        }
+    }
+
+    // ------------------------------------------------------------ 局域网发现 / 收件箱
+
+    /// 启动 HTTP 服务成功后广播 mDNS（失败只记日志，不影响其他功能）。
+    pub fn start_mdns(&self, port: u16) {
+        let already = self.mdns.lock().map(|s| s.is_some()).unwrap_or(false);
+        if already {
+            return;
+        }
+        let cfg = self.config();
+        match crate::discovery::start(&cfg.pc_name, port, &cfg.host) {
+            Ok(svc) => {
+                log::info!(
+                    target: "shunyu",
+                    "[mdns] 已广播 {}（端口 {}）",
+                    svc.fullname(),
+                    port
+                );
+                if let Ok(mut slot) = self.mdns.lock() {
+                    *slot = Some(svc);
+                }
+            }
+            Err(e) => log::warn!(target: "shunyu", "[mdns] 广播不可用：{e}"),
+        }
+    }
+
+    pub fn mdns_fullname(&self) -> Option<String> {
+        self.mdns
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|m| m.fullname().to_string()))
+    }
+
+    pub fn inbox_list(&self) -> Vec<InboxItem> {
+        self.inbox.lock().unwrap().list()
+    }
+
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.data_dir.join("inbox")
+    }
+
+    pub fn inbox_count(&self) -> usize {
+        self.inbox.lock().unwrap().count()
+    }
+
+    /// 清空收件箱（删除收件目录文件并清空索引）；返回清除数量。
+    pub fn clear_inbox(&self) -> usize {
+        self.inbox.lock().unwrap().clear()
     }
 
     pub fn check_token(&self, token: &str) -> bool {
@@ -488,8 +559,8 @@ impl Runtime {
 
     fn public_inject(info: &Value) -> Value {
         let keys = [
-            "ok", "method", "error", "detail", "message", "fallback_reason", "restored_clipboard",
-            "clipboard_restore_skipped", "clipboard_fallback", "foreground_elevated",
+            "ok", "method", "error", "protection", "detail", "message", "fallback_reason",
+            "restored_clipboard", "clipboard_restore_skipped", "clipboard_fallback", "foreground_elevated",
         ];
         let mut out = serde_json::Map::new();
         if let Some(obj) = info.as_object() {
@@ -527,7 +598,7 @@ impl Runtime {
             "long_max_seconds": LONG_AUDIO_MAX_SECONDS,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
-            "features": ["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"],
+            "features": ["text", "media", "long_audio", "edit_preview", "llm_local", "online_api", "mdns"],
             "llm": llm_state,
             "online": online_state,
             "text_max_chars": TEXT_MAX_CHARS,
@@ -1064,6 +1135,15 @@ impl Runtime {
             Local::now().format("%Y%m%d_%H%M%S"),
             &uuid::Uuid::new_v4().simple().to_string()[..4]
         );
+        self.inbox.lock().unwrap().add(InboxItem {
+            id: uid.clone(),
+            kind: kind.to_string(),
+            name: final_name.clone(),
+            file: final_name.clone(),
+            size: body.len() as u64,
+            ts: now_ts(),
+            pasted,
+        });
         log::info!(
             target: "shunyu",
             "[media] id={} kind={} name={} bytes={} pasted={} | fg={:?}",

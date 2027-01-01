@@ -399,6 +399,20 @@ fn key_tokens(input: &str) -> Vec<String> {
 
 // ------------------------------------------------------------ 服务状态
 
+/// 模型文件完整性（在 `verified.json` 记录基础上动态检查磁盘文件）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelIntegrity {
+    /// 从未导入（无校验记录）。
+    #[default]
+    NotImported,
+    /// 文件存在且大小/记录匹配。
+    Ok,
+    /// 有校验记录但模型文件被删除。
+    Missing,
+    /// 模型文件大小不符或校验记录与清单不匹配。
+    Corrupt,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiStatus {
     pub model_id: String,
@@ -409,6 +423,7 @@ pub struct UiStatus {
     pub loaded: bool,
     pub runtime_found: bool,
     pub verified: bool,
+    pub integrity: ModelIntegrity,
     pub last_error: String,
 }
 
@@ -520,19 +535,26 @@ impl LlmService {
     }
 
     pub fn is_model_verified(&self, spec: &ModelSpec) -> bool {
+        self.model_integrity(spec) == ModelIntegrity::Ok
+    }
+
+    /// 动态检查模型文件：未导入 / 正常 / 文件缺失 / 损坏（大小不符或校验记录不匹配）。
+    pub fn model_integrity(&self, spec: &ModelSpec) -> ModelIntegrity {
+        let Some(rec) = load_verified(&self.data_dir).get(&spec.id).cloned() else {
+            return ModelIntegrity::NotImported;
+        };
         let path = model_path(&self.data_dir, &spec.id);
         let Ok(meta) = std::fs::metadata(&path) else {
-            return false;
+            return ModelIntegrity::Missing;
         };
-        if meta.len() != spec.size {
-            return false;
+        if meta.len() != spec.size
+            || rec.size != spec.size
+            || !rec.sha256.eq_ignore_ascii_case(&spec.sha256)
+            || (rec.mtime_ms != 0 && rec.mtime_ms != mtime_ms(&meta))
+        {
+            return ModelIntegrity::Corrupt;
         }
-        let Some(rec) = load_verified(&self.data_dir).get(&spec.id).cloned() else {
-            return false;
-        };
-        rec.sha256.eq_ignore_ascii_case(&spec.sha256)
-            && rec.size == spec.size
-            && (rec.mtime_ms == 0 || rec.mtime_ms == mtime_ms(&meta))
+        ModelIntegrity::Ok
     }
 
     fn set_error(&self, model_id: &str, message: &str) {
@@ -558,6 +580,9 @@ impl LlmService {
             let err = if spec.map(|s| s.id == v.error_model).unwrap_or(false) { v.last_error.clone() } else { String::new() };
             (v.verifying, v.loading, v.loaded, err)
         };
+        let integrity = spec
+            .map(|s| self.model_integrity(s))
+            .unwrap_or(ModelIntegrity::NotImported);
         UiStatus {
             model_id: spec.map(|s| s.id.clone()).unwrap_or_default(),
             model_name: spec.map(|s| s.name.clone()).unwrap_or_default(),
@@ -566,7 +591,8 @@ impl LlmService {
             loading,
             loaded,
             runtime_found: find_runtime(&self.data_dir).is_some(),
-            verified: spec.map(|s| self.is_model_verified(s)).unwrap_or(false),
+            verified: integrity == ModelIntegrity::Ok,
+            integrity,
             last_error,
         }
     }
@@ -592,6 +618,10 @@ impl LlmService {
             "loading"
         } else if !last_error.is_empty() && !st.loaded {
             "failed"
+        } else if st.integrity == ModelIntegrity::Missing {
+            "missing"
+        } else if st.integrity == ModelIntegrity::Corrupt {
+            "corrupt"
         } else if st.verified && !st.runtime_found {
             "runtime_missing"
         } else if st.verified && st.loaded {
@@ -1360,6 +1390,53 @@ mod tests {
         std::fs::create_dir_all(fake_model.parent().unwrap()).unwrap();
         // 只写稀疏文件到指定大小的成本较高，改测 is_model_verified 在文件缺失时为 false
         assert!(!svc.is_model_verified(&spec));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_integrity_reports_missing_and_corrupt() {
+        let spec = ModelSpec {
+            id: "tiny-integrity".into(),
+            name: "Tiny".into(),
+            params: "0.1B".into(),
+            quant: "Q4".into(),
+            size: 8,
+            sha256: "abcdef".into(),
+            license: "MIT".into(),
+            page: String::new(),
+            url: String::new(),
+            hf_page: String::new(),
+            hf_url: String::new(),
+            recommended: false,
+            max_output: 64,
+        };
+        let dir = tmp_dir();
+        let svc = LlmService::new(dir.clone());
+        let mut cfg = Config::default();
+        cfg.llm_enabled = true;
+        assert_eq!(svc.model_integrity(&spec), ModelIntegrity::NotImported);
+        assert_eq!(svc.health(&cfg)["state"].as_str(), Some("not_imported"));
+
+        // 有校验记录但文件不存在 → 缺失
+        let mut map = HashMap::new();
+        map.insert(
+            spec.id.clone(),
+            VerifiedInfo { sha256: spec.sha256.clone(), size: spec.size, mtime_ms: 0 },
+        );
+        save_verified(&dir, &map).unwrap();
+        assert_eq!(svc.model_integrity(&spec), ModelIntegrity::Missing);
+        assert!(!svc.is_model_verified(&spec));
+
+        // 大小不符 → 损坏
+        std::fs::create_dir_all(models_dir(&dir)).unwrap();
+        std::fs::write(model_path(&dir, &spec.id), b"abc").unwrap();
+        assert_eq!(svc.model_integrity(&spec), ModelIntegrity::Corrupt);
+        assert!(!svc.is_model_verified(&spec));
+
+        // 大小一致且记录匹配 → 正常
+        std::fs::write(model_path(&dir, &spec.id), b"12345678").unwrap();
+        assert_eq!(svc.model_integrity(&spec), ModelIntegrity::Ok);
+        assert!(svc.is_model_verified(&spec));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

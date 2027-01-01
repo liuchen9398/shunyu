@@ -108,10 +108,12 @@ fn summary(runtime: &Runtime, cfg: &config::Config, lp: &Path) -> String {
             + online_st["today"]["completion_tokens"].as_u64().unwrap_or(0),
         online_st["today"]["cost_yuan"].as_f64().unwrap_or(0.0),
     ));
+    add(&mut s, format!("局域网发现  : mDNS={} service={}", if runtime.mdns_fullname().is_some() { "已广播" } else { "未广播" }, crate::discovery::SERVICE_TYPE));
     add(&mut s, String::new());
     add(&mut s, "[粘贴]".to_string());
     add(&mut s, format!("方式        : {}", cfg.paste_method));
     add(&mut s, format!("恢复剪贴板  : restore={}  smart={}  delay={}ms", cfg.restore_clipboard, cfg.clipboard_smart_restore, cfg.restore_delay_ms));
+    add(&mut s, "粘贴保护    : 密码框/敏感程序/管理员窗口/无焦点 跳过自动粘贴".to_string());
     add(&mut s, format!("当前用户管理员: {}", inject::is_self_elevated()));
     add(&mut s, String::new());
     add(&mut s, "[规则与数据]".to_string());
@@ -123,6 +125,7 @@ fn summary(runtime: &Runtime, cfg: &config::Config, lp: &Path) -> String {
         engine.filler_words.len(), engine.dictionary.len(), templates, engine.command_map.len(), engine.max_chars
     ));
     add(&mut s, format!("历史条数    : {}  (keep_history={})", runtime.history_list().len(), cfg.keep_history));
+    add(&mut s, format!("收件箱条数  : {}", runtime.inbox_count()));
     add(&mut s, format!("已配对设备数: {}", runtime.device_count()));
     add(&mut s, String::new());
     add(&mut s, "[网络与防火墙]".to_string());

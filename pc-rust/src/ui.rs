@@ -3,6 +3,7 @@
 use crate::autostart;
 use crate::config::{self, Config, VERSION};
 use crate::diag::export_diagnostics;
+use crate::inbox::InboxItem;
 use crate::llm;
 use crate::online;
 use crate::rules::{self, DictItem};
@@ -32,6 +33,24 @@ enum BgMsg {
 enum Confirm {
     ResetToken,
     ClearHistory,
+    ClearInbox,
+}
+
+enum RecordRow {
+    History(HistoryItem),
+    Media(InboxItem),
+}
+
+/// 收件箱（图片/PDF）与历史记录（语音/文本）按时间合并。
+fn merged_records(rt: &Runtime) -> Vec<RecordRow> {
+    let mut rows: Vec<(f64, RecordRow)> = rt
+        .history_list()
+        .into_iter()
+        .map(|h| (h.ts, RecordRow::History(h)))
+        .collect();
+    rows.extend(rt.inbox_list().into_iter().map(|m| (m.ts, RecordRow::Media(m))));
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    rows.into_iter().map(|(_, r)| r).collect()
 }
 
 #[derive(Clone)]
@@ -804,13 +823,12 @@ impl ShunyuApp {
         let pal = self.palette.clone();
         ui.add_space(4.0);
         ui.label(RichText::new("瞬语").color(pal.text).size(22.0).strong());
-        ui.label(RichText::new(format!("SHUNYU · NATIVE  v{VERSION}")).color(pal.muted).size(10.5));
         ui.add_space(18.0);
         let items = [
             (Pane::Overview, "概览"),
             (Pane::Pairing, "配对新设备"),
             (Pane::Dictionary, "词典与热词"),
-            (Pane::History, "历史记录"),
+            (Pane::History, "记录"),
             (Pane::Settings, "设置"),
         ];
         let mut clicked: Option<Pane> = None;
@@ -896,7 +914,7 @@ impl ShunyuApp {
         let (model_title, model_detail, model_color) = if let Some(e) = model_err {
             ("加载失败", e, pal.red)
         } else if self.rt.model_loading() {
-            ("正在加载…", "后台加载 SenseVoiceSmall".to_string(), pal.amber)
+            ("正在加载…", String::new(), pal.amber)
         } else if model_ready {
             ("就绪", format!("加载 {load_ms:.0} ms · 预热 {warmup_ms:.0} ms"), pal.green)
         } else {
@@ -926,7 +944,7 @@ impl ShunyuApp {
                 if secondary_button(ui, pal, "词典与热词…").clicked() {
                     self.set_pane(Pane::Dictionary);
                 }
-                if secondary_button(ui, pal, "历史记录").clicked() {
+                if secondary_button(ui, pal, "记录").clicked() {
                     self.set_pane(Pane::History);
                 }
                 if secondary_button(ui, pal, "导出诊断日志…").clicked() {
@@ -939,13 +957,16 @@ impl ShunyuApp {
         });
         ui.add_space(10.0);
         card(ui, &pal, |ui, pal| {
-            section_label(ui, pal, "最近历史");
-            let items = self.rt.history_list();
-            if items.is_empty() {
-                ui.label(RichText::new("暂无历史记录").color(pal.muted).size(13.5));
+            section_label(ui, pal, "最近记录");
+            let rows = merged_records(&self.rt);
+            if rows.is_empty() {
+                ui.label(RichText::new("暂无记录").color(pal.muted).size(13.5));
             } else {
-                for it in items.iter().take(5) {
-                    self.history_row(ui, pal, it, true);
+                for row in rows.iter().take(5) {
+                    match row {
+                        RecordRow::History(it) => self.history_row(ui, pal, it, true),
+                        RecordRow::Media(m) => self.inbox_row(ui, pal, m, true),
+                    }
                 }
             }
         });
@@ -954,6 +975,7 @@ impl ShunyuApp {
     fn history_row(&mut self, ui: &mut Ui, pal: &Palette, it: &HistoryItem, compact: bool) {
         ui.horizontal(|ui| {
             pill(ui, if it.sent { "已发送" } else { "预览" }, if it.sent { pal.green } else { pal.amber });
+            pill(ui, if it.id.starts_with("t_") { "文本" } else { "语音" }, pal.muted);
             ui.label(RichText::new(if it.mode == "raw" { "原样" } else { "轻整理" }).color(pal.muted).size(12.0));
             ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -977,6 +999,36 @@ impl ShunyuApp {
         ui.separator();
     }
 
+    fn inbox_row(&mut self, ui: &mut Ui, pal: &Palette, it: &InboxItem, compact: bool) {
+        ui.horizontal(|ui| {
+            pill(ui, if it.kind == "image" { "图片" } else { "PDF" }, pal.accent);
+            if it.pasted {
+                pill(ui, "已复制", pal.green);
+            }
+            ui.label(RichText::new(format!("{} KB", (it.size + 1023) / 1024)).color(pal.muted).size(12.0));
+            ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, pal, "打开").clicked() {
+                    let path = self.rt.inbox_dir().join(&it.file);
+                    if path.is_file() {
+                        shell_open(&path);
+                    } else {
+                        self.notify("文件不存在");
+                    }
+                }
+            });
+        });
+        let shown = if compact && it.name.chars().count() > 120 {
+            let s: String = it.name.chars().take(120).collect();
+            format!("{s}…")
+        } else {
+            it.name.clone()
+        };
+        ui.add(Label::new(RichText::new(shown).color(pal.text).size(14.0)).wrap());
+        ui.add_space(4.0);
+        ui.separator();
+    }
+
     // ------------------------------------------------------------ 页面：配对
 
     fn firewall_widget(&mut self, ui: &mut Ui, pal: &Palette, port: u16) {
@@ -985,7 +1037,7 @@ impl ShunyuApp {
                 ui.label(RichText::new(format!("已放行入站端口 {port}（Windows 防火墙）")).color(pal.green).size(13.5));
             }
             Some(false) => {
-                ui.label(RichText::new(format!("⚠ 未检测到入站规则（TCP {port}），手机可能连不上")).color(pal.amber).size(13.5));
+                ui.label(RichText::new(format!("未检测到入站规则（TCP {port}），手机可能连不上")).color(pal.amber).size(13.5));
                 ui.add_space(4.0);
                 if self.fw_busy {
                     ui.label(RichText::new("等待管理员确认…").color(pal.muted));
@@ -1226,7 +1278,7 @@ impl ShunyuApp {
 
     fn ui_history(&mut self, ui: &mut Ui) {
         let pal = self.palette.clone();
-        heading(ui, &pal, "历史记录");
+        heading(ui, &pal, "记录");
         ScrollArea::vertical().show(ui, |ui| {
             card(ui, &pal, |ui, pal| {
                 let mut keep = self.rt.config().keep_history;
@@ -1240,6 +1292,13 @@ impl ShunyuApp {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("保留历史记录").color(pal.text).size(14.0));
                     });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, pal, "打开收件箱文件夹").clicked() {
+                            let dir = self.rt.inbox_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            shell_open(&dir);
+                        }
+                    });
                 });
                 if changed {
                     let mut cfg = self.rt.config();
@@ -1251,24 +1310,34 @@ impl ShunyuApp {
                 }
             });
             ui.add_space(10.0);
-            let items = self.rt.history_list();
-            if items.is_empty() {
+            let rows = merged_records(&self.rt);
+            let history_count = rows.iter().filter(|r| matches!(r, RecordRow::History(_))).count();
+            let media_count = rows.iter().filter(|r| matches!(r, RecordRow::Media(_))).count();
+            if rows.is_empty() {
                 card(ui, &pal, |ui, pal| {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("暂无历史记录").color(pal.muted).size(14.0));
+                        ui.label(RichText::new("暂无记录").color(pal.muted).size(14.0));
                     });
                     ui.add_space(18.0);
                 });
             } else {
                 card(ui, &pal, |ui, pal| {
-                    for it in &items {
-                        self.history_row(ui, pal, it, false);
+                    for row in &rows {
+                        match row {
+                            RecordRow::History(it) => self.history_row(ui, pal, it, false),
+                            RecordRow::Media(m) => self.inbox_row(ui, pal, m, false),
+                        }
                     }
                     ui.add_space(6.0);
-                    if danger_button(ui, pal, "清空历史").clicked() {
-                        self.confirm = Some(Confirm::ClearHistory);
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
+                            self.confirm = Some(Confirm::ClearHistory);
+                        }
+                        if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
+                            self.confirm = Some(Confirm::ClearInbox);
+                        }
+                    });
                 });
             }
         });
@@ -1315,11 +1384,11 @@ impl ShunyuApp {
                         .selected_text(match self.settings.paste_method.as_str() {
                             "clipboard" => "剪贴板 + Ctrl+V",
                             "direct" => "SendInput Unicode 逐字",
-                            _ => "自动（剪贴板优先，失败回退 SendInput）",
+                            _ => "自动",
                         })
                         .show_ui(ui, |ui| {
                             for (v, label) in [
-                                ("auto", "自动（剪贴板优先，失败回退 SendInput）"),
+                                ("auto", "自动"),
                                 ("clipboard", "剪贴板 + Ctrl+V"),
                                 ("direct", "SendInput Unicode 逐字"),
                             ] {
@@ -1345,9 +1414,9 @@ impl ShunyuApp {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("整理强度").color(pal.muted).size(13.5)));
                     egui::ComboBox::from_id_salt("cfg_mode")
                         .width(300.0)
-                        .selected_text(if self.settings.default_mode == "raw" { "原样直发（只清洗标记/表情）" } else { "轻整理（默认）" })
+                        .selected_text(if self.settings.default_mode == "raw" { "原样直发" } else { "轻整理" })
                         .show_ui(ui, |ui| {
-                            for (v, label) in [("light", "轻整理（默认）"), ("raw", "原样直发（只清洗标记/表情）")] {
+                            for (v, label) in [("light", "轻整理"), ("raw", "原样直发")] {
                                 if ui.selectable_label(self.settings.default_mode == v, label).clicked() {
                                     self.settings.default_mode = v.to_string();
                                 }
@@ -1411,6 +1480,10 @@ impl ShunyuApp {
                     ("加载中…".to_string(), pal.accent)
                 } else if !st.last_error.is_empty() {
                     (st.last_error.clone(), pal.amber)
+                } else if st.integrity == llm::ModelIntegrity::Missing {
+                    ("模型文件缺失".to_string(), pal.amber)
+                } else if st.integrity == llm::ModelIntegrity::Corrupt {
+                    ("模型文件损坏".to_string(), pal.amber)
                 } else if !st.verified {
                     ("未下载".to_string(), pal.muted)
                 } else if !st.runtime_found {
@@ -1557,7 +1630,7 @@ impl ShunyuApp {
             ui.add_space(10.0);
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "启动与网络");
-                toggle_row(ui, pal, "开机自动启动（最小化到托盘）", &mut self.settings.autostart);
+                toggle_row(ui, pal, "开机自动启动", &mut self.settings.autostart);
                 toggle_row(ui, pal, "全局快捷键 Ctrl+Alt+Space 暂停 / Ctrl+Alt+R 重贴", &mut self.settings.hotkey_enabled);
                 ui.add_space(4.0);
                 self.firewall_widget(ui, pal, self.rt.config().port);
@@ -1592,7 +1665,6 @@ impl ShunyuApp {
                             self.exiting = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        ui.label(RichText::new("关闭窗口只会隐藏到托盘").color(pal.muted).size(12.0));
                     });
                 });
             });
@@ -1606,6 +1678,7 @@ impl ShunyuApp {
         let (title, body, action) = match kind {
             Confirm::ResetToken => ("重置配对 Token？", "重置后所有已配对的手机会立即失效，需要重新扫描新的二维码。", "重置 Token"),
             Confirm::ClearHistory => ("清空历史？", "将删除电脑端全部最近历史记录。", "清空历史"),
+            Confirm::ClearInbox => ("清空收件箱？", "将删除收件箱内的全部文件。", "清空收件箱"),
         };
         let mut close = false;
         egui::Window::new("confirm-dialog")
@@ -1640,6 +1713,10 @@ impl ShunyuApp {
                             Confirm::ClearHistory => {
                                 self.rt.clear_history();
                                 self.notify("历史已清空");
+                            }
+                            Confirm::ClearInbox => {
+                                let n = self.rt.clear_inbox();
+                                self.notify(format!("已清空收件箱（{n} 项）"));
                             }
                         }
                         close = true;
