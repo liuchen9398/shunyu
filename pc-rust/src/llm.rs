@@ -1117,7 +1117,8 @@ mod tests {
         assert!(validate_output("打开 ChatGPT 搜索 React 文档", "我来帮你搜索文档。").is_err());
         assert!(validate_output("预算 100 元", "预算一百元。").is_err());
         assert_eq!(validate_output("价格是 25% 左右", "价格是 25% 左右。").unwrap(), "价格是 25% 左右。");
-        let toks: Vec<&str> = key_tokens("版本 v1.2.3 和 10:30 的 OK").iter().map(String::as_str).collect();
+        let kt = key_tokens("版本 v1.2.3 和 10:30 的 OK");
+        let toks: Vec<&str> = kt.iter().map(String::as_str).collect();
         assert_eq!(toks, vec!["v1", "10", "30", "OK"]);
     }
 
