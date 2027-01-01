@@ -82,7 +82,7 @@ struct APIClient {
         )
     }
 
-    func health(timeout: TimeInterval = 4) async throws -> HealthInfo {
+    func health(timeout: TimeInterval = 2.5) async throws -> HealthInfo {
         let req = try makeRequest(path: "/api/health", timeout: timeout)
         let (data, http) = try await send(req)
         try checkOK(data, http)

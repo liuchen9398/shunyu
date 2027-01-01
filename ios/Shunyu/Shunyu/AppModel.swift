@@ -309,8 +309,10 @@ final class AppModel: ObservableObject {
                     if announceFailure { showToast("配对已失效，请重新扫码配对") }
                     return false
                 }
-                // 网络抖动重试一次（间隔 0.45 秒）
+                // 第一次连接失败时先尝试 mDNS 重新定位电脑（电脑 IP 变化后旧地址不可达），
+                // 找到并验证成功后立即返回，不必在旧地址上再等一次超时。
                 if attempt == 0, isTransportError(error) {
+                    if await rediscoverPairedPC() { return true }
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     continue
                 }
@@ -352,10 +354,11 @@ final class AppModel: ObservableObject {
     }
 
     /// 已配对电脑的 IP 变化后，通过 mDNS（`_shunyu._tcp.`）重新发现并用已保存 Token 验证身份。
-    private func rediscoverPairedPC() async -> Bool {
+    /// `force` 为 true 时跳过 15 秒节流（用于上传前失败重试等需要立即重连的场景）。
+    private func rediscoverPairedPC(force: Bool = false) async -> Bool {
         guard let cfg = pairing, !pairingInvalid, !discovering else { return false }
         let now = Date()
-        guard now.timeIntervalSince(lastDiscoveryAt) > 15 else { return false }
+        if !force, now.timeIntervalSince(lastDiscoveryAt) <= 15 { return false }
         lastDiscoveryAt = now
         discovering = true
         defer { discovering = false }
@@ -572,7 +575,7 @@ final class AppModel: ObservableObject {
         guard !isSendingText else { return }
         let text = sendDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        guard let client = makeClient() else {
+        guard makeClient() != nil else {
             showToast("还没有配对电脑，请重新扫码")
             return
         }
@@ -582,7 +585,11 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             defer { self.isSendingText = false }
             do {
-                let res = try await client.sendText(text: text, mode: "raw", autoSend: true)
+                // 电脑 IP 变化后先自动重新定位，再发送文本
+                guard await self.ensureReachableForUpload(), let liveClient = self.makeClient() else {
+                    throw ShunyuError.transport("未连接到电脑")
+                }
+                let res = try await liveClient.sendText(text: text, mode: "raw", autoSend: true)
                 if res.sent == true {
                     self.sendDidSucceed(text: res.text ?? text, id: res.id)
                     self.haptic(.success)
@@ -680,7 +687,7 @@ final class AppModel: ObservableObject {
 
     private func uploadMedia(data: Data, mime: String, filename: String, paste: Bool) {
         guard !isSendingMedia else { return }
-        guard let client = makeClient() else {
+        guard makeClient() != nil else {
             showToast("还没有配对电脑，请重新扫码")
             return
         }
@@ -689,14 +696,30 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isSendingMedia = false }
-            do {
-                _ = try await client.uploadMedia(data: data, mime: mime, filename: filename, paste: paste)
-                self.connected = true
-                self.haptic(.success)
-                self.sound(.sent)
-                self.showToast("已发送到电脑")
-            } catch {
-                self.handleMediaError(error)
+            guard await self.ensureReachableForUpload() else {
+                self.handleMediaError(ShunyuError.transport("未连接到电脑，请确认手机与电脑在同一 Wi‑Fi，并检查电脑端是否正常运行"))
+                return
+            }
+            var rediscovered = false
+            while true {
+                guard let liveClient = self.makeClient() else { return }
+                do {
+                    _ = try await liveClient.uploadMedia(data: data, mime: mime, filename: filename, paste: paste)
+                    self.connected = true
+                    self.haptic(.success)
+                    self.sound(.sent)
+                    self.showToast("已发送到电脑")
+                    return
+                } catch {
+                    let kind = self.classify(error)
+                    // 上传途中电脑 IP 变化/网络切换：重新发现电脑后用已保存 Token 重试一次
+                    if kind == .network, !rediscovered, await self.rediscoverPairedPC(force: true) {
+                        rediscovered = true
+                        continue
+                    }
+                    self.handleMediaError(error)
+                    return
+                }
             }
         }
     }
@@ -1047,65 +1070,118 @@ final class AppModel: ObservableObject {
 
     // MARK: - 上传与错误映射
 
+    /// 上传前快速确认电脑可达：先对当前地址做一次短超时 health 探活；
+    /// 不可达时立即通过 mDNS 重新发现已配对电脑（电脑 IP 变化后自动切换新地址）。
+    /// 返回 true 时 `pairing` 已更新到可用地址（或电脑可达但 Token 失效，交给后续请求返回 401）。
+    private func ensureReachableForUpload() async -> Bool {
+        guard let cfg = pairing else { return false }
+        if let client = makeClient() {
+            do {
+                let info = try await client.health(timeout: 2.0)
+                applyHealth(info, fallbackName: cfg.name)
+                connected = true
+                pairingInvalid = false
+                return true
+            } catch {
+                // 电脑可达但 Token 失效：立即交给上传请求处理（直接返回 401，不重发现）
+                if isBadTokenError(error) { return true }
+            }
+        }
+        // 若后台正有一次 mDNS 发现在进行，等它结束（最多约 3 秒）再看结果
+        var waited = 0
+        while discovering && waited < 60 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            waited += 1
+        }
+        if await rediscoverPairedPC(force: true) {
+            return true
+        }
+        connected = false
+        return false
+    }
+
     private func performUpload(_ data: Data, mode: String, direct: Bool) async {
-        guard let client = makeClient() else {
+        guard makeClient() != nil else {
             setError("还没有配对电脑，请先扫描电脑二维码", kind: .token, retry: .none)
             return
         }
-        do {
-            let res = try await client.utterance(wav: data, mode: mode, autoSend: direct, template: template)
-            guard let text = res.text, !text.isEmpty else {
-                setError("识别失败，请再说一次", kind: .recognition, retry: .upload(data))
+        // 先确认电脑可达，避免旧 IP 上的一次语音请求白等 120 秒才报超时
+        guard await ensureReachableForUpload() else {
+            setError("未连接到电脑，请确认手机与电脑在同一 Wi‑Fi，并检查电脑端是否正常运行", kind: .network, retry: .upload(data))
+            return
+        }
+        var rediscovered = false
+        while true {
+            guard let client = makeClient() else {
+                setError("还没有配对电脑，请先扫描电脑二维码", kind: .token, retry: .none)
                 return
             }
-            connected = true
-            currentText = text
-            resultMode = res.mode ?? mode
-            pendingId = res.id
-            resultUid = res.id ?? UUID().uuidString
-            let uid = resultUid ?? UUID().uuidString
-            let sent = res.sent == true
-
-            if direct && sent {
-                errorMessage = nil
-                errorKind = .none
-                errorRetry = .none
-                phase = .sent
-                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: true)
-                haptic(.success)
-                sound(.sent)
-                scheduleSentReset()
-            } else if direct {
-                // 直发但电脑端粘贴失败：回到预览，可点“发送”重试
-                errorMessage = res.message ?? "自动粘贴失败，可点“发送”重试"
-                errorKind = .server
-                if let rid = res.id {
-                    errorRetry = .commit(rid)
-                } else {
-                    errorRetry = .upload(data)
+            do {
+                let res = try await client.utterance(wav: data, mode: mode, autoSend: direct, template: template)
+                handleUploadResult(res, data: data, mode: mode, direct: direct)
+                return
+            } catch {
+                let kind = classify(error)
+                // 上传途中电脑 IP 变化/网络切换：重新发现电脑后用已保存 Token 重试一次
+                if kind == .network, !rediscovered, await rediscoverPairedPC(force: true) {
+                    rediscovered = true
+                    continue
                 }
-                phase = .preview
-                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
-                haptic(.warning)
-                sound(.error)
-            } else {
-                errorMessage = nil
-                errorKind = .none
-                if let rid = res.id {
-                    errorRetry = .commit(rid)
-                } else {
-                    errorRetry = .none
-                }
-                phase = .preview
-                historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
-                haptic(.light)
-                sound(.preview)
+                setError(describe(error), kind: kind, retry: .upload(data))
+                return
             }
-            updateIdleTimer()
-        } catch {
-            let kind = classify(error)
-            setError(describe(error), kind: kind, retry: .upload(data))
         }
+    }
+
+    private func handleUploadResult(_ res: UtteranceResponse, data: Data, mode: String, direct: Bool) {
+        guard let text = res.text, !text.isEmpty else {
+            setError("识别失败，请再说一次", kind: .recognition, retry: .upload(data))
+            return
+        }
+        connected = true
+        currentText = text
+        resultMode = res.mode ?? mode
+        pendingId = res.id
+        resultUid = res.id ?? UUID().uuidString
+        let uid = resultUid ?? UUID().uuidString
+        let sent = res.sent == true
+
+        if direct && sent {
+            errorMessage = nil
+            errorKind = .none
+            errorRetry = .none
+            phase = .sent
+            historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: true)
+            haptic(.success)
+            sound(.sent)
+            scheduleSentReset()
+        } else if direct {
+            // 直发但电脑端粘贴失败：回到预览，可点“发送”重试
+            errorMessage = res.message ?? "自动粘贴失败，可点“发送”重试"
+            errorKind = .server
+            if let rid = res.id {
+                errorRetry = .commit(rid)
+            } else {
+                errorRetry = .upload(data)
+            }
+            phase = .preview
+            historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
+            haptic(.warning)
+            sound(.error)
+        } else {
+            errorMessage = nil
+            errorKind = .none
+            if let rid = res.id {
+                errorRetry = .commit(rid)
+            } else {
+                errorRetry = .none
+            }
+            phase = .preview
+            historyAddOrUpdate(id: uid, text: text, mode: resultMode, sent: false)
+            haptic(.light)
+            sound(.preview)
+        }
+        updateIdleTimer()
     }
 
     private func classify(_ error: Error) -> ErrorKind {

@@ -191,7 +191,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("版本", value: "0.10.4 · 体验版")
+            LabeledContent("版本", value: "0.10.5 · 体验版")
             LabeledContent("型号", value: "SHUNYU SY-01")
         } header: {
             Text("关于")
