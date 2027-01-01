@@ -100,10 +100,14 @@ pub struct Config {
     pub keep_history: bool,
     pub warmup: bool,
     pub hotkey_enabled: bool,
-    /// 收到手机文本/语音/文件时的系统提醒（托盘气泡 / 提示音 / 任务栏闪烁）。
+    /// 收到手机文本/语音/文件时的提醒开关：
+    /// `notify_balloon` Windows 系统通知（托盘气泡/通知中心）、`notify_popup` 右下角桌面浮层、
+    /// `notify_sound` 提示音、`notify_flash` 任务栏闪烁、`notify_toast` 窗口内提示。
     pub notify_balloon: bool,
+    pub notify_popup: bool,
     pub notify_sound: bool,
     pub notify_flash: bool,
+    pub notify_toast: bool,
     pub llm_enabled: bool,
     pub llm_model: String,
     pub llm_threads: u32,
@@ -141,8 +145,10 @@ impl Default for Config {
             warmup: true,
             hotkey_enabled: true,
             notify_balloon: true,
+            notify_popup: true,
             notify_sound: true,
             notify_flash: true,
+            notify_toast: true,
             llm_enabled: false,
             llm_model: String::new(),
             llm_threads: 4,
@@ -241,8 +247,10 @@ impl Config {
         cfg.warmup = j_bool(v, "warmup", cfg.warmup);
         cfg.hotkey_enabled = j_bool(v, "hotkey_enabled", cfg.hotkey_enabled);
         cfg.notify_balloon = j_bool(v, "notify_balloon", cfg.notify_balloon);
+        cfg.notify_popup = j_bool(v, "notify_popup", cfg.notify_popup);
         cfg.notify_sound = j_bool(v, "notify_sound", cfg.notify_sound);
         cfg.notify_flash = j_bool(v, "notify_flash", cfg.notify_flash);
+        cfg.notify_toast = j_bool(v, "notify_toast", cfg.notify_toast);
         cfg.llm_enabled = j_bool(v, "llm_enabled", cfg.llm_enabled);
         if let Some(m) = obj.get("llm_model").and_then(j_str) {
             cfg.llm_model = m.trim().to_string();

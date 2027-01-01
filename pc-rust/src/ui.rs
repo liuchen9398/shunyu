@@ -108,8 +108,10 @@ struct SettingsForm {
     warmup: bool,
     hotkey_enabled: bool,
     notify_balloon: bool,
+    notify_popup: bool,
     notify_sound: bool,
     notify_flash: bool,
+    notify_toast: bool,
     autostart: bool,
     llm_enabled: bool,
     llm_model: String,
@@ -144,8 +146,10 @@ impl SettingsForm {
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
             notify_balloon: cfg.notify_balloon,
+            notify_popup: cfg.notify_popup,
             notify_sound: cfg.notify_sound,
             notify_flash: cfg.notify_flash,
+            notify_toast: cfg.notify_toast,
             autostart: autostart::is_enabled(),
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
@@ -182,8 +186,10 @@ impl SettingsForm {
             warmup: cfg.warmup,
             hotkey_enabled: cfg.hotkey_enabled,
             notify_balloon: cfg.notify_balloon,
+            notify_popup: cfg.notify_popup,
             notify_sound: cfg.notify_sound,
             notify_flash: cfg.notify_flash,
+            notify_toast: cfg.notify_toast,
             autostart: autostart::is_enabled(),
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
@@ -218,8 +224,10 @@ impl SettingsForm {
             || self.warmup != other.warmup
             || self.hotkey_enabled != other.hotkey_enabled
             || self.notify_balloon != other.notify_balloon
+            || self.notify_popup != other.notify_popup
             || self.notify_sound != other.notify_sound
             || self.notify_flash != other.notify_flash
+            || self.notify_toast != other.notify_toast
             || self.autostart != other.autostart
             || self.llm_enabled != other.llm_enabled
             || self.llm_model.trim() != other.llm_model.trim()
@@ -295,8 +303,10 @@ impl SettingsForm {
         cfg.warmup = self.warmup;
         cfg.hotkey_enabled = self.hotkey_enabled;
         cfg.notify_balloon = self.notify_balloon;
+        cfg.notify_popup = self.notify_popup;
         cfg.notify_sound = self.notify_sound;
         cfg.notify_flash = self.notify_flash;
+        cfg.notify_toast = self.notify_toast;
         cfg.llm_enabled = self.llm_enabled;
         cfg.llm_model = self.llm_model.trim().to_string();
         cfg.llm_threads = llm_threads;
@@ -1825,11 +1835,16 @@ impl ShunyuApp {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "接收提醒");
                 ui.horizontal(|ui| {
-                    toggle_row(ui, pal, "系统通知", &mut self.settings.notify_balloon);
+                    toggle_row(ui, pal, "Windows 系统通知", &mut self.settings.notify_balloon);
+                    ui.add_space(14.0);
+                    toggle_row(ui, pal, "桌面浮层通知", &mut self.settings.notify_popup);
                     ui.add_space(14.0);
                     toggle_row(ui, pal, "提示音", &mut self.settings.notify_sound);
-                    ui.add_space(14.0);
+                });
+                ui.horizontal(|ui| {
                     toggle_row(ui, pal, "任务栏闪烁", &mut self.settings.notify_flash);
+                    ui.add_space(14.0);
+                    toggle_row(ui, pal, "应用内提示", &mut self.settings.notify_toast);
                 });
             });
             }

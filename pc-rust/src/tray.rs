@@ -384,10 +384,13 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
             let main_hwnd = crate::notify::find_window(WINDOW_TITLE);
             let shown = crate::notify::window_shown(main_hwnd);
             for ev in notices {
-                if shown {
+                let toast = if cfg.notify_toast && shown {
                     shared.set_toast(ev.toast_text());
-                }
-                let popup = if cfg.notify_balloon {
+                    true
+                } else {
+                    false
+                };
+                let popup = if cfg.notify_popup {
                     if let Some(n) = notice.as_mut() {
                         n.show(ev.kind.title(), &ev.detail);
                         true
@@ -410,9 +413,10 @@ fn tray_thread(runtime: Arc<Runtime>, shared: Arc<SharedUi>, ctx: egui::Context)
                 };
                 log::info!(
                     target: "shunyu",
-                    "[notify] kind={} chars={} popup={} balloon={:?} sound={:?} flash={} shown={}",
+                    "[notify] kind={} chars={} toast={} popup={} balloon={:?} sound={:?} flash={} shown={}",
                     ev.kind.key(),
                     ev.detail.chars().count(),
+                    toast,
                     popup,
                     balloon,
                     sound,
