@@ -1,7 +1,7 @@
-# 瞬语 — Windows 原生客户端（Rust，`0.6.0-native`）
+# 瞬语 — Windows 原生客户端（Rust，`0.7.1-native`）
 
 > 用 **Rust + egui/eframe** 重写的原生 Windows 桌面客户端，替代 Python 托盘版作为当前主客户端。
-> 兼容 iOS「瞬语」0.5/0.6 的语音、文字与媒体投送协议；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对**。
+> 兼容 iOS「瞬语」0.5–0.7 的语音（含长语音）、文字、媒体投送与编辑预览协议；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对**。
 
 ## 特点
 
@@ -23,8 +23,10 @@
 - **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收、`Ctrl+Alt+R` 重贴最近一条（可在设置里关闭）
 - **手机文字投送**：`POST /api/text`（默认原样，仅裁剪首尾空白；`mode=light` 走规则整理）；iOS 顶栏发送入口（粘贴/发送）、离线队列自动重试
 - **手机图片/文件投送**：`POST /api/media`（PNG/PDF ≤20 MB）保存到 `%APPDATA%\shunyu\inbox`；PNG 可同时写入剪贴板（`CF_DIB`）供直接 Ctrl+V；iOS 相册、系统文档扫描、OCR、分享扩展可发
+- **长语音分段**：`POST /api/utterance` 支持最长 300 秒 WAV（请求体 ≤12 MB）；>60 秒按静音切 ≤28 秒片段逐段识别、按序合并成一条成稿后统一走一次规则整理，整条语音只记一条历史；响应带 `segments`
+- **预览可编辑**：`POST /api/commit` 支持可选 `text`（手机预览编辑后的文本），同步更新待发送、历史条目与 `Ctrl+Alt+R` 重贴内容；旧请求不带 `text` 行为不变
 - **自动粘贴**：剪贴板 + Ctrl+V（智能恢复：仅当剪贴板仍是本次文本才恢复），失败回退 SendInput Unicode 逐字；失败诊断（管理员目标窗口 `elevated_target` / `sendinput_failed`、前台进程、文本保留在剪贴板）
-- **规则整理**：Rust 移植自 Python M2 版本（口头禅、重复合并、保护词、语音口令 `换行 / 新段落 / 删除上一句`、词典纠错、场景模板、中英空格、异常语种字符清理、句末句号、长度回退），正则带缓存（规则整理约 **2 ms**）；`rules.yaml` 缺失自动生成、旧版自动补齐、词典写回保留注释
+- **规则整理**：口头禅（含弱填充词）、重复合并（叠词白名单）、改口保留后半句（“不对，我是说…”）、保护词、语音口令 `换行 / 新段落 / 删除上一句`、词典纠错、自定义正则 `replacements`、中文百分比 ITN、规范清洗（全半角/中文标点/省略号/重复句折叠）、轻结构化（第一/第二、首先/其次/最后、1. 2. 3. → 分行编号）、场景模板、中英空格、异常语种字符清理、句末句号、超长回退原文不截断；正则带缓存（回归样本平均约 1 ms 内）；`rules.yaml` 缺失自动生成、旧版自动补齐（`max_chars` 500→3000、补齐 `replacements`）
 - **模型**：SenseVoiceSmall int8（sherpa-onnx 官方 Rust API `sherpa-onnx = 2.0.4`，静态链接）；预热（0.5 s 静音解码）默认开启
 - **诊断导出**：桌面生成 `shunyu-diag-YYYYMMDD-HHMMSS.zip`（脱敏 `summary.txt` + 轮转日志；不含 Token/历史文本/设备 ID/词典原文）
 - **其他**：开机自启（HKCU Run，可自动把旧 pythonw 自启项更新为当前 exe）、防火墙检测/提权添加、日志轮转（2 MB × 3）、配置兼容读取并补全 M2 新字段
@@ -50,22 +52,22 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 仓库公开，标准 runner 免费。push 到 `pc-rust` 构建相关路径（`src/**`、`Cargo.toml`、`Cargo.lock`、`build.rs`、`VERSION`）或 workflow 文件会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
 
-1. `cargo test --release`（34 项：规则 18 + WAV 解析 2 + HTTP 集成 11 + 自启/防火墙/单实例 3）；
+1. `cargo test --release`（50 项：规则 27 + WAV/长语音分段 7 + HTTP 集成 13 + 自启/防火墙/单实例 3）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
-3. 读取 `VERSION`（如 `0.6.0-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
-4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.6.0-native.exe`，保留 30 天）。
+3. 读取 `VERSION`（如 `0.7.1-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION` 与 Windows 文件版本资源（`FileVersion`/`ProductVersion`），产物命名 `Shunyu-<VERSION>.exe`；
+4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.7.1-native.exe`，保留 30 天）。
 
 云构建成功后把产物下载到 `dist`（agent 每次自动执行）：
 
 ```powershell
 gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
-# 得到 pc-rust\dist\Shunyu-0.6.0-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
+# 得到 pc-rust\dist\Shunyu-0.7.1-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
 ```
 
 ### 版本号
 
-- 唯一来源：`pc-rust/VERSION`（当前 `0.6.0-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.6.1-native`、`0.6.2-native`…）。
-- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.6.0-native`）。
+- 唯一来源：`pc-rust/VERSION`（当前 `0.7.1-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（`0.7.2-native`…）。
+- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.7.1-native`）。
 - 版本号字符串只影响展示与 `version` 字段值，不改变 HTTP 协议结构。
 
 ### 本地构建（仅在明确需要时）
@@ -75,7 +77,7 @@ gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
 ```powershell
 cd "D:\Claude project\shunyu\pc-rust"
 
-# 测试（34 项）
+# 测试（50 项）
 cargo test --release
 
 # 发布构建
@@ -86,24 +88,26 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.6.0-native.exe` 均来自云构建 run `53082197606`：29,654,528 字节，SHA-256 `7da07c986de4796249e89a8e6b0a0c0e9f17d2b0c1e1b2c61e6ab87824d85bf7`，exe 文件属性 FileVersion/ProductVersion = `0.6.0-native`（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.7.1-native.exe` 均来自云构建 run `53085745365`：29,791,232 字节，SHA-256 `87cdc1bc52b985e2748c14529e2cedc533dfb453b2441ec6ac07d3fc4e892ce1`，exe 文件属性 FileVersion/ProductVersion = `0.7.1-native`（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等。
 
-## HTTP 协议（兼容 0.5/0.6 手机端）
+## HTTP 协议（兼容 0.5–0.7 手机端）
 
 基址 `http://<ip>:17890`，请求头 `X-Pair-Token`（常量时间比较），可选 `X-Device-Id` / `X-Device-Name`（percent-encoded UTF-8）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | `ok/version("0.6.0-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds/default_mode/dry_run/features(["text","media"])/text_max_chars(10000)/media_max_bytes(20971520)/templates` |
-| POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`；返回 `id/raw_text/text/mode/auto_send/sent/timings/changes`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`） |
+| GET | `/api/health` | `ok/version("0.7.1-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds(60)/long_max_seconds(300)/default_mode/dry_run/features(["text","media","long_audio","edit_preview"])/text_max_chars(10000)/media_max_bytes(20971520)/audio_max_bytes(12582912)/templates` |
+| POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`（≤300 秒、≤12 MB）；>60 秒自动按静音切段逐段识别并合并成一条成稿（整条只记一条历史）；返回 `id/raw_text/text/mode/auto_send/sent/segments/timings/changes`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`） |
 | POST | `/api/text?mode=raw\|light&auto_send=0\|1&template=<id>` | 请求体 = JSON `{"text":"…"}`（上限 10000 字）；`raw`（默认）仅裁剪首尾空白原样发送、`light` 走规则整理；返回结构同上，`id` 前缀 `t_`；文本记录进历史。错误：`422 invalid_json/empty_text`、`413 text_too_large`、`503 paused`、`409 busy`；不走语音模型 |
 | POST | `/api/media?paste=0\|1` | 请求体 = 原始文件字节；`Content-Type` 仅 `image/png` / `application/pdf`（≤20 MB）；`X-File-Name`（percent-encoded UTF-8）可选；保存到 `%APPDATA%\shunyu\inbox\`（清洗文件名、重名 `-1` 编号）；`paste=1`（默认）且为 PNG 时写入剪贴板 `CF_DIB`（不恢复旧剪贴板）。返回 `ok/id(m_...)/kind/name/path/size/pasted`。错误：`415 unsupported_media_type`、`422 invalid_media`、`413 media_too_large`、`500 save_failed`、`503 paused` |
-| POST | `/api/commit` | `{"id":"..."}`；120 秒内有效；失败保留待发送可重试 |
+| POST | `/api/commit` | `{"id":"...", "text":"..."}`：`text` 可选（预览编辑后的文本，trim 后非空且 ≤10000 字；不带则用原文）；120 秒内有效；失败保留（编辑后的）待发送可重试；返回 `ok/id/sent/text/inject`（失败带 `message`）。编辑文本同步更新历史与重贴最近一条 |
 | POST | `/api/cancel` | `{"id":"..."}`；丢弃待发送并从历史移除 |
 
 错误：`401 bad_token`、`409 busy`、`410 expired`、`413 audio_too_large / text_too_large / media_too_large`、`415 unsupported_media_type`、`422 invalid_audio / empty_text / invalid_json / invalid_media`、`503 paused / model_loading / model_failed`、`500 save_failed`。
+
+语音请求时限：`/api/utterance` 最多 300 秒且请求体 ≤12 MB（`AUDIO_MAX_BYTES` 常量，不再受旧配置 `max_audio_bytes` 默认 2 MB 影响）；`/api/health` 的 `max_seconds=60` 仅为旧版 iOS 保留兼容，新 iOS 读取 `long_max_seconds=300`。
 
 模型加载中收到 `/api/utterance` 会等待最多 30 秒（不阻塞 `/api/health` 等其他请求）；加载失败返回 503 `model_failed`。
 
@@ -112,7 +116,7 @@ cargo clean
 ```
 pc-rust/
 ├─ Cargo.toml / Cargo.lock
-├─ VERSION                  PC 版本号唯一来源（0.6.0-native）
+├─ VERSION                  PC 版本号唯一来源（0.7.1-native）
 ├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源
 ├─ README.md
 ├─ dist/Shunyu.exe          最新运行用 exe；dist/Shunyu-<VERSION>.exe 为云构建带版本产物（gitignore）
@@ -120,13 +124,13 @@ pc-rust/
    ├─ main.rs               入口：日志 → 单实例 → 配置 → Runtime（后台模型）→ HTTP → UI+托盘
    ├─ config.rs             Config（与 Python 字段/默认/校验兼容）、路径、本机 IP（友好网卡名）
    ├─ logger.rs             轮转日志（2MB × 3）
-   ├─ rules.rs              rules.yaml 默认模板/解析、旧版升级、词典读写（保留注释）
-   ├─ text.rs               规则整理引擎（含 18 个单元测试）
-   ├─ asr.rs                SenseVoice（sherpa-onnx）封装 + WAV 解析 + 预热（2 个测试）
-   ├─ store.rs              HistoryStore（20 条）/ DeviceStore
+   ├─ rules.rs              rules.yaml 默认模板/解析（structured/replacements/词典/模板）、旧版升级、词典读写（保留注释）
+   ├─ text.rs               规则整理引擎（规范清洗/改口/ITN/替换/轻结构化；含 27 个单元测试与 58 条回归样本）
+   ├─ asr.rs                SenseVoice（sherpa-onnx）封装 + WAV 解析 + 长语音切段/合并/编码 + 预热（7 个测试）
+   ├─ store.rs              HistoryStore（20 条，含编辑后更新文本）/ DeviceStore
    ├─ inject.rs             Win32 剪贴板（文本/PNG→CF_DIB 图片）+ SendInput + 智能恢复 + 失败诊断
-   ├─ runtime.rs            共享运行时 + 协议处理（utterance/text/media/commit/cancel/health）
-   ├─ server.rs             axum HTTP 服务（含 11 个集成测试，真实 TCP + HTTP）
+   ├─ runtime.rs            共享运行时 + 协议处理（utterance 长语音分段/text/media/commit 编辑文本/cancel/health）
+   ├─ server.rs             axum HTTP 服务（含 13 个集成测试，真实 TCP + HTTP）
    ├─ theme.rs              系统深浅色/强调色、微软雅黑字体、Fluent 视觉、DWM 标题栏
    ├─ tray.rs               独立线程托盘（图标状态点、菜单、未读、动作）+ 共享 UI 状态
    ├─ ui.rs                 egui 原生界面（5 个页面 + 确认弹窗 + Toast）
@@ -142,5 +146,8 @@ pc-rust/
 - exe 已嵌入版本资源（FileVersion/ProductVersion 来自 `VERSION`），但尚未嵌入文件图标（窗口与托盘图标已内嵌；资源管理器里 exe 显示默认图标）；后续可用 rc 补上。
 - 单文件未签名，首次运行可能触发 SmartScreen；模型不内嵌，需保留模型目录（或修改 `config.json` 的 `model_dir`）。
 - 监听地址/端口/线程数/预热修改保存后需重启 `Shunyu.exe` 生效（界面会提示）；全局快捷键固定 `Ctrl+Alt+Space`（暂停/恢复）与 `Ctrl+Alt+R`（重贴最近一条），可一起开关。
-- 场景模板/更多口令仍通过编辑 `rules.yaml` + 「重新加载规则」配置；词典有可视化界面。
+- 场景模板/更多口令仍通过编辑 `rules.yaml` + 「重新加载规则」配置；词典有可视化界面；`structured` 与 `replacements` 目前也通过 `rules.yaml` 配置。
+- 轻结构化暂未做口令扩展（「分点 / 列表 / 代码块」）与繁简转换；数字/单位补漏仅做中文百分比（时间/金额等保持保守，避免误改）。
+- 长语音切段参数固定（>60 秒触发，目标 23 秒 / 上限 28 秒 / 最小 8 秒、静音阈值 RMS 0.012）；段间无标点时仅按静音时长补「。」或「，」。
+- `rules.yaml` 旧版自动升级：缺失 `replacements` 时追加空列表，`max_chars: 500` 升为 3000；`max_chars` 超限时回退压缩空白后的原文且不截断。
 - 依赖 GPU/OpenGL（egui glow 后端）；极端无 OpenGL 驱动的远程桌面环境可能无法渲染界面。
