@@ -399,6 +399,15 @@ impl Runtime {
         self.inbox.lock().unwrap().clear()
     }
 
+    /// 删除收件箱单条（文件 + 索引）；返回是否找到并删除。
+    pub fn remove_inbox_item(&self, id: &str) -> bool {
+        let removed = self.inbox.lock().unwrap().remove(id);
+        if removed {
+            log::info!(target: "shunyu", "[inbox] 已删除单条 id={id}");
+        }
+        removed
+    }
+
     pub fn check_token(&self, token: &str) -> bool {
         let expected = self.config.read().unwrap().token.clone();
         if token.is_empty() || expected.is_empty() {

@@ -1187,6 +1187,10 @@ impl ShunyuApp {
             ui.label(RichText::new(if it.mode == "raw" { "原样" } else { "轻整理" }).color(pal.muted).size(12.0));
             ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if danger_icon_button(ui, pal, ICON_DELETE, "删除").clicked() {
+                    self.rt.remove_history(&it.id);
+                    self.notify("已删除");
+                }
                 if secondary_icon_button(ui, pal, ICON_COPY, "复制").clicked() {
                     if crate::inject::set_clipboard_text(&it.text) {
                         self.notify("已复制到剪贴板");
@@ -1219,6 +1223,11 @@ impl ShunyuApp {
             ui.label(RichText::new(format!("{} KB", (it.size + 1023) / 1024)).color(pal.muted).size(12.0));
             ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if danger_icon_button(ui, pal, ICON_DELETE, "删除").clicked() {
+                    if self.rt.remove_inbox_item(&it.id) {
+                        self.notify("已删除");
+                    }
+                }
                 if secondary_icon_button(ui, pal, ICON_OPEN, "打开").clicked() {
                     let path = self.rt.inbox_dir().join(&it.file);
                     if path.is_file() {

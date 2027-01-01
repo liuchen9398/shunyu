@@ -22,6 +22,11 @@ struct UtteranceQuery {
     template: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct InboxDeleteQuery {
+    id: Option<String>,
+}
+
 fn json_resp(status: u16, body: Value) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, Json(body)).into_response()
@@ -265,9 +270,23 @@ async fn inbox_list(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Respo
     json_resp(200, json!({"ok": true, "items": items}))
 }
 
-async fn inbox_clear(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Response {
+async fn inbox_clear(
+    State(rt): State<Arc<Runtime>>,
+    headers: HeaderMap,
+    Query(q): Query<InboxDeleteQuery>,
+) -> Response {
     if let Some(e) = auth(&rt, &headers) {
         return e;
+    }
+    // 带 ?id= 时删除单条；不带 id 才清空全部（兼容旧调用）
+    if let Some(id) = q.id {
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return err(422, "invalid_json", "缺少 id");
+        }
+        let removed = rt.remove_inbox_item(&id);
+        log::info!(target: "shunyu", "[inbox] 删除单条 id={id} removed={removed}");
+        return json_resp(200, json!({"ok": true, "removed": removed}));
     }
     let cleared = rt.clear_inbox();
     log::info!(target: "shunyu", "[inbox] 已清空收件箱（{cleared} 项）");
@@ -1024,13 +1043,33 @@ mod tests {
         assert_eq!(items[1]["name"], "doc.pdf");
         assert!(env.dir.join("inbox.json").is_file());
 
+        // 单条删除：?id= 删除一条（需鉴权），空 id 报错，不存在返回 removed=false
+        let (st, v) = j(env.port, "DELETE", "/api/inbox?id=", Some(TOKEN), &[], b"");
+        assert_eq!(st, 422);
+        let one = format!("/api/inbox?id={}", v2["id"].as_str().unwrap());
+        let (st, v) = j(env.port, "DELETE", &one, None, &[], b"");
+        assert_eq!(st, 401);
+        let (st, v) = j(env.port, "DELETE", &one, Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["removed"], true);
+        let (st, v) = j(env.port, "GET", "/api/inbox", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        let left_items = v["items"].as_array().unwrap();
+        assert_eq!(left_items.len(), 1);
+        assert_eq!(left_items[0]["id"], v1["id"]);
+        let (st, v) = j(env.port, "DELETE", "/api/inbox?id=m_missing", Some(TOKEN), &[], b"");
+        assert_eq!(st, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["removed"], false);
+
         // 清空需鉴权；清空后索引为空且收件目录无文件
         let (st, v) = j(env.port, "DELETE", "/api/inbox", None, &[], b"");
         assert_eq!(st, 401);
         let (st, v) = j(env.port, "DELETE", "/api/inbox", Some(TOKEN), &[], b"");
         assert_eq!(st, 200);
         assert_eq!(v["ok"], true);
-        assert_eq!(v["cleared"], 2);
+        assert_eq!(v["cleared"], 1);
         let (st, v) = j(env.port, "GET", "/api/inbox", Some(TOKEN), &[], b"");
         assert_eq!(st, 200);
         assert_eq!(v["items"], json!([]));

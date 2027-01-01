@@ -77,6 +77,28 @@ impl InboxStore {
         self.items.len()
     }
 
+    /// 删除单条：从索引移除并删除对应收件文件；返回是否找到并移除该条目。
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(pos) = self.items.iter().position(|it| it.id == id) else {
+            return false;
+        };
+        let item = self.items.remove(pos);
+        // 只删除收件目录内的纯文件名，防止索引中的 file 含路径分隔符/.. 越界删除
+        if !item.file.is_empty()
+            && !item.file.contains('/')
+            && !item.file.contains('\\')
+            && item.file != "."
+            && item.file != ".."
+        {
+            let path = self.dir.join(&item.file);
+            if path.is_file() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        self.save();
+        true
+    }
+
     /// 清空收件箱：删除收件目录下的全部文件并清空索引；返回清除数量。
     pub fn clear(&mut self) -> usize {
         let mut removed = 0usize;
@@ -151,8 +173,21 @@ mod tests {
         assert!(n >= 1);
         assert_eq!(store3.count(), 0);
         assert!(!dir.join("b.png").exists());
-        let after = InboxStore::new(index, dir);
+        let after = InboxStore::new(index.clone(), dir.clone());
         assert_eq!(after.count(), 0);
+
+        // 单条删除：移除索引并删除对应文件
+        std::fs::write(dir.join("c.pdf"), b"%PDF").unwrap();
+        let mut store4 = InboxStore::new(index.clone(), dir.clone());
+        store4.add(item("m_3", "c.pdf", 300.0));
+        assert!(dir.join("c.pdf").is_file());
+        assert_eq!(store4.count(), 1);
+        assert!(store4.remove("m_3"));
+        assert!(!dir.join("c.pdf").exists());
+        assert_eq!(store4.count(), 0);
+        assert!(!store4.remove("m_3"));
+        let after_remove = InboxStore::new(index, dir);
+        assert_eq!(after_remove.count(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
