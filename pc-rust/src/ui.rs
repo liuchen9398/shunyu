@@ -12,8 +12,8 @@ use crate::store::{HistoryItem, now_ts};
 use crate::theme::{self, Palette};
 use crate::tray::{Pane, SharedUi};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea,
-    Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Label, Layout, Margin,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -353,6 +353,63 @@ fn pick_gguf_file(owner: isize) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
+// ---------------------------------------------------------------- 图标（Segoe MDL2 Assets）
+
+const ICON_HOME: &str = "\u{E80F}";
+const ICON_QR: &str = "\u{E1D0}";
+const ICON_BOOK: &str = "\u{E82D}";
+const ICON_HISTORY: &str = "\u{E81C}";
+const ICON_SETTINGS: &str = "\u{E713}";
+const ICON_GLOBE: &str = "\u{E774}";
+const ICON_CHIP: &str = "\u{E964}";
+const ICON_BOLT: &str = "\u{E945}";
+const ICON_PLAY: &str = "\u{E768}";
+const ICON_PAUSE: &str = "\u{E769}";
+const ICON_SAVE: &str = "\u{E74E}";
+const ICON_REFRESH: &str = "\u{E72C}";
+const ICON_ADD: &str = "\u{E710}";
+const ICON_DELETE: &str = "\u{E74D}";
+const ICON_COPY: &str = "\u{E8C8}";
+const ICON_OPEN: &str = "\u{E8A7}";
+const ICON_FOLDER_OPEN: &str = "\u{E838}";
+const ICON_FOLDER: &str = "\u{E8B7}";
+const ICON_DOWNLOAD: &str = "\u{E896}";
+const ICON_POWER: &str = "\u{E7E8}";
+const ICON_IMPORT: &str = "\u{E8E5}";
+const ICON_WARNING: &str = "\u{E7BA}";
+const ICON_COMPLETE: &str = "\u{E930}";
+const ICON_TOOLS: &str = "\u{E90F}";
+const ICON_INFO: &str = "\u{E946}";
+const ICON_CHEVRON_DOWN: &str = "\u{E70D}";
+
+fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// 图标 + 文本混排（图标用 icons 字体，文本用界面字体）。
+fn icon_job(icon: &str, text: &str, color: Color32, size: f32) -> egui::LayoutJob {
+    let mut job = egui::LayoutJob::default();
+    job.append(
+        icon,
+        0.0,
+        egui::TextFormat {
+            font_id: icon_font(size + 1.0),
+            color,
+            ..Default::default()
+        },
+    );
+    job.append(
+        text,
+        (size * 0.42).max(4.0),
+        egui::TextFormat {
+            font_id: FontId::proportional(size),
+            color,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 // ---------------------------------------------------------------- 通用控件
 
 fn card<R>(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui, &Palette) -> R) -> R {
@@ -389,23 +446,6 @@ fn pill(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-fn primary_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
-    ui.scope(|ui| {
-        let v = ui.visuals_mut();
-        v.widgets.inactive.weak_bg_fill = pal.accent;
-        v.widgets.inactive.bg_fill = pal.accent;
-        v.widgets.inactive.bg_stroke = Stroke::NONE;
-        v.widgets.hovered.weak_bg_fill = pal.accent_hover;
-        v.widgets.hovered.bg_fill = pal.accent_hover;
-        v.widgets.hovered.bg_stroke = Stroke::NONE;
-        v.widgets.active.weak_bg_fill = pal.accent_hover;
-        v.widgets.active.bg_fill = pal.accent_hover;
-        v.widgets.active.bg_stroke = Stroke::NONE;
-        ui.add(egui::Button::new(RichText::new(text).color(pal.on_accent).strong().size(14.0)))
-    })
-    .inner
-}
-
 fn secondary_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
     ui.scope(|ui| {
         let v = ui.visuals_mut();
@@ -417,7 +457,35 @@ fn secondary_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
     .inner
 }
 
-fn danger_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
+fn primary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = pal.accent;
+        v.widgets.inactive.bg_fill = pal.accent;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.weak_bg_fill = pal.accent_hover;
+        v.widgets.hovered.bg_fill = pal.accent_hover;
+        v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.active.weak_bg_fill = pal.accent_hover;
+        v.widgets.active.bg_fill = pal.accent_hover;
+        v.widgets.active.bg_stroke = Stroke::NONE;
+        ui.add(egui::Button::new(icon_job(icon, text, pal.on_accent, 14.0)))
+    })
+    .inner
+}
+
+fn secondary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = pal.control;
+        v.widgets.inactive.bg_fill = pal.control;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+        ui.add(egui::Button::new(icon_job(icon, text, pal.text, 13.5)))
+    })
+    .inner
+}
+
+fn danger_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> egui::Response {
     ui.scope(|ui| {
         let bg = pal.red.gamma_multiply(0.14);
         let bg_h = pal.red.gamma_multiply(0.24);
@@ -431,7 +499,7 @@ fn danger_button(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
         v.widgets.active.weak_bg_fill = bg_h;
         v.widgets.active.bg_fill = bg_h;
         v.widgets.active.bg_stroke = Stroke::new(1.0, pal.red);
-        ui.add(egui::Button::new(RichText::new(text).color(pal.red).size(13.5)))
+        ui.add(egui::Button::new(icon_job(icon, text, pal.red, 13.5)))
     })
     .inner
 }
@@ -909,17 +977,20 @@ impl ShunyuApp {
         ui.label(RichText::new("瞬语").color(pal.text).size(22.0).strong());
         ui.add_space(18.0);
         let items = [
-            (Pane::Overview, "概览"),
-            (Pane::Pairing, "配对新设备"),
-            (Pane::Dictionary, "词典与热词"),
-            (Pane::History, "记录"),
-            (Pane::Settings, "设置"),
+            (Pane::Overview, ICON_HOME, "概览"),
+            (Pane::Pairing, ICON_QR, "配对新设备"),
+            (Pane::Dictionary, ICON_BOOK, "词典与热词"),
+            (Pane::History, ICON_HISTORY, "记录"),
+            (Pane::Settings, ICON_SETTINGS, "设置"),
         ];
         let mut clicked: Option<Pane> = None;
-        for (pane, label) in items {
+        for (pane, icon, label) in items {
             let selected = self.pane == pane;
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(176.0, 38.0), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+            });
             let hovered = resp.hovered();
             let fill = if selected {
                 pal.accent.gamma_multiply(0.22)
@@ -936,8 +1007,16 @@ impl ShunyuApp {
                 ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
             }
             let color = if selected { pal.accent } else { pal.text };
+            let icon_color = if selected { pal.accent } else { pal.text.gamma_multiply(0.82) };
             ui.painter().text(
                 rect.min + Vec2::new(15.0, rect.height() / 2.0),
+                Align2::LEFT_CENTER,
+                icon,
+                icon_font(16.0),
+                icon_color,
+            );
+            ui.painter().text(
+                rect.min + Vec2::new(41.0, rect.height() / 2.0),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(15.0),
@@ -1031,25 +1110,26 @@ impl ShunyuApp {
             pal.muted
         };
         ui.columns(3, |cols| {
-            stat_card(&mut cols[0], &pal, "连接状态", status_text.as_str(), &server_detail, status_color);
-            stat_card(&mut cols[1], &pal, "语音模型", model_title, &model_detail, model_color);
-            stat_card(&mut cols[2], &pal, "智能整理", arrange_title, &arrange_detail, arrange_color);
+            stat_card(&mut cols[0], &pal, ICON_GLOBE, "连接状态", status_text.as_str(), &server_detail, status_color);
+            stat_card(&mut cols[1], &pal, ICON_CHIP, "语音模型", model_title, &model_detail, model_color);
+            stat_card(&mut cols[2], &pal, ICON_BOLT, "智能整理", arrange_title, &arrange_detail, arrange_color);
         });
         ui.add_space(10.0);
         card(ui, &pal, |ui, pal| {
             section_label(ui, pal, "快捷操作");
             ui.horizontal_wrapped(|ui| {
                 let pause_label = if self.rt.paused() { "恢复接收" } else { "暂停接收" };
-                if primary_button(ui, pal, pause_label).clicked() {
+                let pause_icon = if self.rt.paused() { ICON_PLAY } else { ICON_PAUSE };
+                if primary_icon_button(ui, pal, pause_icon, pause_label).clicked() {
                     self.rt.toggle_paused();
                 }
-                if secondary_button(ui, pal, "配对新设备").clicked() {
+                if secondary_icon_button(ui, pal, ICON_QR, "配对新设备").clicked() {
                     self.set_pane(Pane::Pairing);
                 }
-                if secondary_button(ui, pal, "词典与热词").clicked() {
+                if secondary_icon_button(ui, pal, ICON_BOOK, "词典与热词").clicked() {
                     self.set_pane(Pane::Dictionary);
                 }
-                if secondary_button(ui, pal, "记录").clicked() {
+                if secondary_icon_button(ui, pal, ICON_HISTORY, "记录").clicked() {
                     self.set_pane(Pane::History);
                 }
             });
@@ -1080,7 +1160,7 @@ impl ShunyuApp {
             ui.label(RichText::new(if it.mode == "raw" { "原样" } else { "轻整理" }).color(pal.muted).size(12.0));
             ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_button(ui, pal, "复制").clicked() {
+                if secondary_icon_button(ui, pal, ICON_COPY, "复制").clicked() {
                     if crate::inject::set_clipboard_text(&it.text) {
                         self.notify("已复制到剪贴板");
                     } else {
@@ -1112,7 +1192,7 @@ impl ShunyuApp {
             ui.label(RichText::new(format!("{} KB", (it.size + 1023) / 1024)).color(pal.muted).size(12.0));
             ui.label(RichText::new(fmt_ts(it.ts)).color(pal.muted).size(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_button(ui, pal, "打开").clicked() {
+                if secondary_icon_button(ui, pal, ICON_OPEN, "打开").clicked() {
                     let path = self.rt.inbox_dir().join(&it.file);
                     if path.is_file() {
                         shell_open(&path);
@@ -1140,14 +1220,24 @@ impl ShunyuApp {
     fn firewall_widget(&mut self, ui: &mut Ui, pal: &Palette, port: u16) {
         match self.fw_exists {
             Some(true) => {
-                ui.label(RichText::new(format!("已放行入站端口 {port}（Windows 防火墙）")).color(pal.green).size(13.5));
+                ui.label(icon_job(
+                    ICON_COMPLETE,
+                    &format!("已放行入站端口 {port}（Windows 防火墙）"),
+                    pal.green,
+                    13.5,
+                ));
             }
             Some(false) => {
-                ui.label(RichText::new(format!("未检测到入站规则（TCP {port}），手机可能连不上")).color(pal.amber).size(13.5));
+                ui.label(icon_job(
+                    ICON_WARNING,
+                    &format!("未检测到入站规则（TCP {port}），手机可能连不上"),
+                    pal.amber,
+                    13.5,
+                ));
                 ui.add_space(4.0);
                 if self.fw_busy {
                     ui.label(RichText::new("等待管理员确认…").color(pal.muted));
-                } else if secondary_button(ui, pal, "添加防火墙规则…").clicked() {
+                } else if secondary_icon_button(ui, pal, ICON_ADD, "添加防火墙规则…").clicked() {
                     self.start_add_firewall();
                 }
             }
@@ -1191,7 +1281,7 @@ impl ShunyuApp {
                                         }
                                     }
                                 });
-                            if secondary_button(ui, pal, "刷新").clicked() {
+                            if secondary_icon_button(ui, pal, ICON_REFRESH, "刷新").clicked() {
                                 self.refresh_ips();
                             }
                         });
@@ -1226,14 +1316,14 @@ impl ShunyuApp {
                             if secondary_button(ui, pal, if self.token_shown { "隐藏 Token" } else { "显示 Token" }).clicked() {
                                 self.token_shown = !self.token_shown;
                             }
-                            if secondary_button(ui, pal, "复制 Token").clicked() {
+                            if secondary_icon_button(ui, pal, ICON_COPY, "复制 Token").clicked() {
                                 if crate::inject::set_clipboard_text(&cfg.token) {
                                     self.notify("已复制 Token");
                                 } else {
                                     self.notify("复制失败");
                                 }
                             }
-                            if secondary_button(ui, pal, "复制配对链接").clicked() {
+                            if secondary_icon_button(ui, pal, ICON_COPY, "复制配对链接").clicked() {
                                 if !uri.is_empty() && crate::inject::set_clipboard_text(&uri) {
                                     self.notify("已复制配对链接");
                                 } else {
@@ -1242,7 +1332,7 @@ impl ShunyuApp {
                             }
                         });
                         ui.add_space(6.0);
-                        if danger_button(ui, pal, "重置 Token…").clicked() {
+                        if danger_icon_button(ui, pal, ICON_DELETE, "重置 Token…").clicked() {
                             self.confirm = Some(Confirm::ResetToken);
                         }
                     });
@@ -1261,7 +1351,7 @@ impl ShunyuApp {
                                 ui.label(RichText::new(&d.name).color(pal.text).size(14.0).strong());
                                 ui.label(RichText::new(format!("最后连接 {}", fmt_ts(d.last_seen))).color(pal.muted).size(12.0));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if secondary_button(ui, pal, "移除").clicked() {
+                                    if secondary_icon_button(ui, pal, ICON_DELETE, "移除").clicked() {
                                         remove_id = Some(d.id.clone());
                                     }
                                 });
@@ -1352,26 +1442,28 @@ impl ShunyuApp {
                         ui.add(TextEdit::singleline(&mut self.dict_to).desired_width(240.0));
                     });
                     ui.add_space(4.0);
-                    if primary_button(ui, pal, "添加 / 更新").clicked() {
+                    if primary_icon_button(ui, pal, ICON_ADD, "添加 / 更新").clicked() {
                         self.dict_add_or_update();
                     }
                 });
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if primary_button(ui, pal, "保存并生效").clicked() {
+                    if primary_icon_button(ui, pal, ICON_SAVE, "保存并生效").clicked() {
                         self.dict_save();
                     }
                     let del = ui
-                        .add_enabled_ui(self.dict_selected.is_some(), |ui| danger_button(ui, pal, "删除选中"))
+                        .add_enabled_ui(self.dict_selected.is_some(), |ui| {
+                            danger_icon_button(ui, pal, ICON_DELETE, "删除选中")
+                        })
                         .inner;
                     if del.clicked() {
                         self.dict_delete();
                     }
-                    if secondary_button(ui, pal, "重新读取文件").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_REFRESH, "重新读取文件").clicked() {
                         self.load_dictionary();
                         self.dict_msg = Some(("已从 rules.yaml 重新读取".to_string(), true));
                     }
-                    if secondary_button(ui, pal, "打开 rules.yaml").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_FOLDER, "打开 rules.yaml").clicked() {
                         shell_open(&self.rt.rules_file);
                     }
                 });
@@ -1397,7 +1489,7 @@ impl ShunyuApp {
                         changed = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_button(ui, pal, "打开收件箱文件夹").clicked() {
+                        if secondary_icon_button(ui, pal, ICON_FOLDER_OPEN, "打开收件箱文件夹").clicked() {
                             let dir = self.rt.inbox_dir();
                             let _ = std::fs::create_dir_all(&dir);
                             shell_open(&dir);
@@ -1466,10 +1558,10 @@ impl ShunyuApp {
                 card(ui, &pal, |ui, pal| {
                     if history_count > 0 || media_count > 0 {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
+                            if media_count > 0 && danger_icon_button(ui, pal, ICON_DELETE, "清空收件箱").clicked() {
                                 self.confirm = Some(Confirm::ClearInbox);
                             }
-                            if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
+                            if history_count > 0 && danger_icon_button(ui, pal, ICON_DELETE, "清空历史").clicked() {
                                 self.confirm = Some(Confirm::ClearHistory);
                             }
                         });
@@ -1489,12 +1581,12 @@ impl ShunyuApp {
                 let shown = rows.len().min(limit);
                 card(ui, &pal, |ui, pal| {
                     ui.horizontal(|ui| {
-                        section_label(ui, pal, "记录");
+                        section_label(ui, pal, &format!("共 {} 条", rows.len()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if media_count > 0 && danger_button(ui, pal, "清空收件箱").clicked() {
+                            if media_count > 0 && danger_icon_button(ui, pal, ICON_DELETE, "清空收件箱").clicked() {
                                 self.confirm = Some(Confirm::ClearInbox);
                             }
-                            if history_count > 0 && danger_button(ui, pal, "清空历史").clicked() {
+                            if history_count > 0 && danger_icon_button(ui, pal, ICON_DELETE, "清空历史").clicked() {
                                 self.confirm = Some(Confirm::ClearHistory);
                             }
                         });
@@ -1509,7 +1601,14 @@ impl ShunyuApp {
                     if rows.len() > shown {
                         ui.add_space(6.0);
                         ui.vertical_centered(|ui| {
-                            if secondary_button(ui, pal, &format!("显示更多（剩余 {} 条）", rows.len() - shown)).clicked() {
+                            if secondary_icon_button(
+                                ui,
+                                pal,
+                                ICON_CHEVRON_DOWN,
+                                &format!("显示更多（剩余 {} 条）", rows.len() - shown),
+                            )
+                            .clicked()
+                            {
                                 self.history_limit = shown + 40;
                             }
                         });
@@ -1533,24 +1632,27 @@ impl ShunyuApp {
         let mut save_clicked = false;
         let mut reload_clicked = false;
         ui.horizontal(|ui| {
-            for (tab, label) in [
-                (SettingsTab::General, "常规"),
-                (SettingsTab::Intelligence, "智能整理"),
-                (SettingsTab::Service, "服务与关于"),
+            for (tab, icon, label) in [
+                (SettingsTab::General, ICON_TOOLS, "常规"),
+                (SettingsTab::Intelligence, ICON_BOLT, "智能整理"),
+                (SettingsTab::Service, ICON_INFO, "服务与关于"),
             ] {
-                if ui.selectable_label(self.settings_tab == tab, label).clicked() {
+                let selected = self.settings_tab == tab;
+                let color = if selected { pal.accent } else { pal.text };
+                let job = icon_job(icon, label, color, 13.5);
+                if ui.selectable_label(selected, job).clicked() {
                     self.settings_tab = tab;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, &pal, "保存设置").clicked() {
+                if primary_icon_button(ui, &pal, ICON_SAVE, "保存设置").clicked() {
                     save_clicked = true;
                 }
-                if secondary_button(ui, &pal, "重新载入当前设置").clicked() {
+                if secondary_icon_button(ui, &pal, ICON_REFRESH, "重新载入当前设置").clicked() {
                     reload_clicked = true;
                 }
                 if self.settings.differs_from(&self.settings_baseline) {
-                    ui.label(RichText::new("有未保存更改").color(pal.amber).size(12.5));
+                    ui.label(icon_job(ICON_WARNING, "有未保存更改", pal.amber, 12.5));
                 }
             });
         });
@@ -1653,15 +1755,15 @@ impl ShunyuApp {
                     toggle_row(ui, pal, "启动时预热模型", &mut self.settings.warmup);
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if secondary_button(ui, pal, "打开规则文件").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_FOLDER, "打开规则文件").clicked() {
                         shell_open(&self.rt.rules_file);
                     }
-                    if secondary_button(ui, pal, "重新加载规则").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_REFRESH, "重新加载规则").clicked() {
                         let n = self.rt.effective_rules().command_map.len();
                         self.rt.reload_rules();
                         self.notify(format!("规则已重新加载（{n} 项）"));
                     }
-                    if secondary_button(ui, pal, "词典与热词").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_BOOK, "词典与热词").clicked() {
                         self.set_pane(Pane::Dictionary);
                     }
                 });
@@ -1720,21 +1822,21 @@ impl ShunyuApp {
                 let model_url = llm::find_model(&st.model_id).map(|s| s.page.clone()).unwrap_or_default();
                 let runtime_url = llm::manifest().runtime.zip_url.clone();
                 ui.horizontal_wrapped(|ui| {
-                    if secondary_button(ui, pal, "打开下载页").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_DOWNLOAD, "打开下载页").clicked() {
                         shell_open_target(&model_url);
                     }
-                    if secondary_button(ui, pal, "选择模型文件").clicked() && !st.verifying && !st.loading {
+                    if secondary_icon_button(ui, pal, ICON_IMPORT, "选择模型文件").clicked() && !st.verifying && !st.loading {
                         if let Some(path) = pick_gguf_file(self.hwnd) {
                             let svc = self.rt.llm.clone();
                             let model_id = st.model_id.clone();
                             std::thread::spawn(move || svc.import_blocking(path, model_id));
                         }
                     }
-                    if secondary_button(ui, pal, "重新扫描").clicked() && !st.verifying {
+                    if secondary_icon_button(ui, pal, ICON_REFRESH, "重新扫描").clicked() && !st.verifying {
                         let svc = self.rt.llm.clone();
                         std::thread::spawn(move || svc.rescan_blocking());
                     }
-                    if !st.runtime_found && secondary_button(ui, pal, "运行环境下载页").clicked() {
+                    if !st.runtime_found && secondary_icon_button(ui, pal, ICON_DOWNLOAD, "运行环境下载页").clicked() {
                         shell_open_target(&runtime_url);
                     }
                 });
@@ -1786,7 +1888,7 @@ impl ShunyuApp {
                             .password(true)
                             .desired_width(240.0),
                     );
-                    if key_present && secondary_button(ui, pal, "清除 Key").clicked() {
+                    if key_present && secondary_icon_button(ui, pal, ICON_DELETE, "清除 Key").clicked() {
                         match online::delete_api_key() {
                             Ok(_) => {
                                 key_present = false;
@@ -1865,10 +1967,10 @@ impl ShunyuApp {
             card(ui, &pal, |ui, pal| {
                 section_label(ui, pal, "诊断与日志");
                 ui.horizontal_wrapped(|ui| {
-                    if secondary_button(ui, pal, "导出诊断日志").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_DOWNLOAD, "导出诊断日志").clicked() {
                         self.export_diag();
                     }
-                    if secondary_button(ui, pal, "打开日志目录").clicked() {
+                    if secondary_icon_button(ui, pal, ICON_FOLDER_OPEN, "打开日志目录").clicked() {
                         self.open_logs();
                     }
                 });
@@ -1879,7 +1981,7 @@ impl ShunyuApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("瞬语 {VERSION}")).color(pal.text).size(13.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_button(ui, pal, "退出瞬语").clicked() {
+                        if secondary_icon_button(ui, pal, ICON_POWER, "退出瞬语").clicked() {
                             self.exiting = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -1940,7 +2042,7 @@ impl ShunyuApp {
                 ui.add(Label::new(RichText::new(body).color(pal.muted).size(13.5)).wrap());
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if danger_button(ui, &pal, action).clicked() {
+                    if danger_icon_button(ui, &pal, ICON_DELETE, action).clicked() {
                         match kind {
                             Confirm::ResetToken => match self.rt.reset_token() {
                                 Ok(_) => {
@@ -1996,7 +2098,7 @@ impl ShunyuApp {
     }
 }
 
-fn stat_card(ui: &mut Ui, pal: &Palette, title: &str, value: &str, detail: &str, color: Color32) {
+fn stat_card(ui: &mut Ui, pal: &Palette, icon: &str, title: &str, value: &str, detail: &str, color: Color32) {
     Frame::new()
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.border))
@@ -2004,7 +2106,7 @@ fn stat_card(ui: &mut Ui, pal: &Palette, title: &str, value: &str, detail: &str,
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_min_height(86.0);
-            ui.label(RichText::new(title).color(pal.muted).size(12.0));
+            ui.label(icon_job(icon, title, pal.muted, 12.0));
             ui.add_space(2.0);
             ui.label(RichText::new(value).color(color).size(19.0).strong());
             if !detail.is_empty() {

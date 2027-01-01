@@ -149,6 +149,17 @@ pub fn install_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "cjk".to_owned());
     }
+    // Segoe MDL2 Assets（Windows 10/11 自带）：单色 Fluent 线性图标，注册为独立字体族 "icons"
+    if let Some(bytes) = [r"C:\Windows\Fonts\segmdl2.ttf", r"C:\Windows\Fonts\SegoeIcons.ttf"]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+    {
+        let data = FontData::from_owned(bytes);
+        fonts.font_data.insert("icons".to_owned(), Arc::new(data));
+        fonts
+            .families
+            .insert(FontFamily::Name("icons".into()), vec!["icons".to_owned()]);
+    }
     ctx.set_fonts(fonts);
 }
 
