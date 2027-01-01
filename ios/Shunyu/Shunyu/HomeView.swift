@@ -35,16 +35,7 @@ struct HomeView: View {
                 Spacer(minLength: 0)
                 if !compact {
                     PTTZoneView(size: 232 * fitScale)
-                    Text(model.pttCaption)
-                        .font(.cn(12.5, .medium))
-                        .tracking(0.8)
-                        .foregroundStyle(model.phase == .recording && model.inCancelZone ? Palette.amber : Palette.muted)
-                        .contentTransition(.opacity)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .padding(.top, 8)
-                        .padding(.bottom, 2)
-                        .animation(Motion.quick, value: model.inCancelZone)
+                        .padding(.bottom, 14)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
@@ -520,11 +511,13 @@ struct DisplayCardView: View {
                                 .foregroundStyle(tagColor)
                         }
                         Spacer(minLength: 8)
-                        Text(model.metaText)
-                            .font(.cn(10.5, .medium))
-                            .tracking(1)
-                            .foregroundStyle(Palette.muted)
-                            .lineLimit(1)
+                        if !model.metaText.isEmpty {
+                            Text(model.metaText)
+                                .font(.cn(10.5, .medium))
+                                .tracking(1)
+                                .foregroundStyle(Palette.muted)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(height: 16)
                     bodyContent
@@ -602,18 +595,12 @@ struct DisplayCardView: View {
     private var bodyContent: some View {
         switch model.phase {
         case .idle:
-            VStack(spacing: 9) {
-                Text("待命中")
-                    .font(.cn(31, .bold))
-                    .tracking(7)
-                    .foregroundStyle(Palette.ivory)
-                    .offset(x: 3.5)
-                Text("按住下方按键说话 · 松手上滑取消")
-                    .font(.cn(11.5, .medium))
-                    .tracking(1.2)
-                    .foregroundStyle(Palette.muted)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("待命中")
+                .font(.cn(31, .bold))
+                .tracking(7)
+                .foregroundStyle(Palette.ivory)
+                .offset(x: 3.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .recording:
             VStack(spacing: 0) {
@@ -683,12 +670,6 @@ struct DisplayCardView: View {
                     .foregroundStyle(Palette.ivory)
                     .lineLimit(3)
                     .minimumScaleFactor(0.8)
-                if model.isTokenError {
-                    Text("请重新扫描电脑端二维码")
-                        .font(.cn(11.5, .medium))
-                        .tracking(0.5)
-                        .foregroundStyle(Palette.muted)
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.top, 6)

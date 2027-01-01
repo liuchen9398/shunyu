@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UIKit
 
 @main
 struct ShunyuApp: App {
@@ -63,18 +64,18 @@ struct RootView: View {
         }
     }
 
-    /// 只有设置页显示（且其上没有其它复古风格页面）时跟随系统外观，其余页面保持暗色。
+    /// 主页保持暗色复古皮肤；设置、记录、发送、重新扫码配对等原生页面跟随系统外观。
     private var preferredScheme: ColorScheme? {
-        if model.showSettings && !model.showHistory && !model.showPairing && !model.showSend {
+        if model.showSettings || model.showHistory || model.showSend || model.showPairing {
             return nil
         }
         return .dark
     }
 
-    /// 二级页面统一使用不透明背景 + 从右滑入过渡，避免透出下层页面造成重叠观感。
+    /// 原生二级页面使用系统分组背景 + 从右滑入过渡，避免透出下层页面造成重叠观感。
     private func pageLayer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         ZStack {
-            MetalBackground()
+            Color(.systemGroupedBackground).ignoresSafeArea()
             content()
         }
         .transition(pageTransition)
@@ -109,19 +110,36 @@ struct MetalBackground: View {
 struct ToastOverlay: View {
     @EnvironmentObject var model: AppModel
 
+    /// 原生页面里用系统材质提示，主页保留复古胶囊。
+    private var nativeStyle: Bool {
+        model.showSettings || model.showHistory || model.showSend || model.showPairing
+    }
+
     var body: some View {
         VStack {
             Spacer()
             if !model.toast.isEmpty {
                 Text(model.toast)
-                    .font(.cn(12.5, .medium))
-                    .foregroundStyle(Palette.ivory)
+                    .font(nativeStyle ? .subheadline.weight(.medium) : .cn(12.5, .medium))
+                    .foregroundStyle(nativeStyle ? Color.primary : Palette.ivory)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(Capsule().fill(Color(hex: 0x0b100e).opacity(0.94)))
-                    .overlay(Capsule().stroke(Palette.brass.opacity(0.42), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
+                    .background {
+                        if nativeStyle {
+                            Capsule().fill(.regularMaterial)
+                        } else {
+                            Capsule().fill(Color(hex: 0x0b100e).opacity(0.94))
+                        }
+                    }
+                    .overlay {
+                        if nativeStyle {
+                            Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        } else {
+                            Capsule().stroke(Palette.brass.opacity(0.42), lineWidth: 1)
+                        }
+                    }
+                    .shadow(color: .black.opacity(nativeStyle ? 0.18 : 0.45), radius: 10, x: 0, y: 4)
                     .padding(.horizontal, 28)
                     .padding(.bottom, 74)
                     .id(model.toastSeq)

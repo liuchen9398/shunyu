@@ -2,6 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+/// 发送页：原生 Form 样式，随系统浅色/暗色外观；仅主页保留复古皮肤。
 struct SendView: View {
     @EnvironmentObject var model: AppModel
     @FocusState private var editorFocused: Bool
@@ -13,93 +14,109 @@ struct SendView: View {
     private enum PickerMode { case image, ocr }
 
     private var busy: Bool { model.isSendingText || model.isSendingMedia || model.isRecognizing }
+    private var trimmedDraft: String { model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                header
-                GlassCard(cornerRadius: 22) {
+        NavigationStack {
+            Form {
+                Section {
                     ZStack(alignment: .topLeading) {
                         TextEditor(text: $model.sendDraft)
                             .focused($editorFocused)
+                            .font(.body)
                             .scrollContentBackground(.hidden)
-                            .background(Color.clear)
-                            .foregroundStyle(Palette.ivory)
-                            .tint(Palette.amber)
-                            .font(.cn(16, .medium))
-                            .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 270)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 8)
+                            .frame(minHeight: 180, maxHeight: 260)
                         if model.sendDraft.isEmpty {
                             Text("输入要发送的文字")
-                                .font(.cn(16, .medium))
-                                .foregroundStyle(Palette.muted.opacity(0.8))
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 16)
+                                .font(.body)
+                                .foregroundStyle(Color(.placeholderText))
+                                .padding(.top, 8)
+                                .padding(.leading, 5)
                                 .allowsHitTesting(false)
                         }
                     }
                 }
-                HStack(spacing: 8) {
+                Section {
                     Button {
                         pickerMode = .image
                         showPicker = true
                     } label: {
-                        GhostActionLabel(title: "相册", icon: "photo.on.rectangle", width: nil)
+                        Label("相册", systemImage: "photo.on.rectangle")
                     }
-                    .buttonStyle(PressableButtonStyle())
                     .disabled(busy)
 
                     Button {
                         showScanner = true
                     } label: {
-                        GhostActionLabel(title: "扫描", icon: "doc.viewfinder", width: nil)
+                        Label("扫描", systemImage: "doc.viewfinder")
                     }
-                    .buttonStyle(PressableButtonStyle())
                     .disabled(busy)
 
                     Button {
                         pickerMode = .ocr
                         showPicker = true
                     } label: {
-                        GhostActionLabel(title: model.isRecognizing ? "识别中…" : "识别文字", icon: "text.viewfinder", width: nil)
+                        Label(model.isRecognizing ? "识别中…" : "识别文字", systemImage: "text.viewfinder")
                     }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(busy)
-                }
-                HStack(spacing: 10) {
-                    Button {
-                        pasteFromClipboard()
-                    } label: {
-                        GhostActionLabel(title: "粘贴", icon: "doc.on.clipboard", width: 112)
-                    }
-                    .buttonStyle(PressableButtonStyle())
                     .disabled(busy)
 
                     Button {
-                        model.sendDraftText()
+                        pasteFromClipboard()
                     } label: {
-                        PrimaryActionLabel(
-                            title: model.isSendingText ? "发送中…" : "发送",
-                            icon: "paperplane.fill",
-                            loading: model.isSendingText
-                        )
+                        Label("粘贴", systemImage: "doc.on.clipboard")
                     }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(busy || model.sendDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy)
                 }
                 if model.outboxCount > 0 {
-                    Text("待发送 \(model.outboxCount) 条")
-                        .font(.cn(12, .medium))
-                        .tracking(0.8)
-                        .foregroundStyle(Palette.muted)
+                    Section {
+                        Text("待发送 \(model.outboxCount) 条")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("发送")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        model.closeSend()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 17, weight: .semibold))
+                            Text("返回")
+                        }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    model.sendDraftText()
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isSendingText {
+                            ProgressView()
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "paperplane.fill")
+                        }
+                        Text(model.isSendingText ? "发送中…" : "发送")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(busy || trimmedDraft.isEmpty)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 editorFocused = true
@@ -118,21 +135,6 @@ struct SendView: View {
             }
             .ignoresSafeArea()
         }
-    }
-
-    private var header: some View {
-        ZStack {
-            HStack {
-                BackButton { model.closeSend() }
-                Spacer()
-            }
-            Text("发送")
-                .font(.cn(22, .bold))
-                .tracking(4)
-                .foregroundStyle(Palette.ivory)
-        }
-        .frame(height: 44)
-        .padding(.top, 4)
     }
 
     private func pasteFromClipboard() {

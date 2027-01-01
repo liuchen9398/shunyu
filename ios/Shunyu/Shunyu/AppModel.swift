@@ -196,25 +196,12 @@ final class AppModel: ObservableObject {
     }
 
     var metaText: String {
-        let tpl = templateName.map { "\($0) · " } ?? ""
         switch phase {
         case .preview, .sent:
-            return "\(tpl)\(resultModeLabel) · \(currentText.count) 字"
-        case .error:
-            return isTokenError ? "配对失效" : "出错了"
+            let tpl = templateName.map { "\($0) · " } ?? ""
+            return "\(tpl)\(currentText.count) 字"
         default:
-            return "\(tpl)\(modeLabel) · 中文"
-        }
-    }
-
-    var pttCaption: String {
-        switch phase {
-        case .idle: return sendDirect ? "松手上滑取消 · 直发模式" : "松手上滑取消 · 默认预览确认"
-        case .recording: return inCancelZone ? "松开取消（不发送）" : "松手结束 · 上滑取消"
-        case .processing: return "正在上传识别…"
-        case .preview: return "按住重新说话"
-        case .sent: return "已输入到当前光标"
-        case .error: return "按住重新说话"
+            return ""
         }
     }
 
