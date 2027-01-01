@@ -2,6 +2,7 @@
 
 use crate::config::{self, VERSION};
 use crate::inject;
+use crate::online;
 use crate::runtime::Runtime;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,19 @@ fn summary(runtime: &Runtime, cfg: &config::Config, lp: &Path) -> String {
     add(&mut s, format!(
         "本地润色    : enabled={} model={} threads={} verified={} loaded={} runtime={} error={:?}",
         cfg.llm_enabled, llm_st.model_id, cfg.llm_threads, llm_st.verified, llm_st.loaded, llm_st.runtime_found, llm_st.last_error
+    ));
+    let online_st = runtime.online.health(cfg);
+    add(&mut s, format!(
+        "在线整理    : enabled={} provider={} model={} state={} today={}/{} tokens={} cost_yuan={:.6}",
+        cfg.online_enabled,
+        online::provider(cfg),
+        online::model(cfg),
+        online_st["state"].as_str().unwrap_or("-"),
+        online_st["today"]["calls"].as_u64().unwrap_or(0),
+        online_st["daily_limit"].as_u64().unwrap_or(0),
+        online_st["today"]["prompt_tokens"].as_u64().unwrap_or(0)
+            + online_st["today"]["completion_tokens"].as_u64().unwrap_or(0),
+        online_st["today"]["cost_yuan"].as_f64().unwrap_or(0.0),
     ));
     add(&mut s, String::new());
     add(&mut s, "[粘贴]".to_string());

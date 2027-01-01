@@ -10,6 +10,7 @@ mod firewall;
 mod inject;
 mod llm;
 mod logger;
+mod online;
 mod rules;
 mod runtime;
 mod server;

@@ -8,6 +8,11 @@ pub const VERSION: &str = env!("SHUNYU_VERSION");
 pub const MODEL_NAME: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 pub const PASTE_METHODS: [&str; 3] = ["auto", "clipboard", "direct"];
 pub const MODES: [&str; 2] = ["light", "raw"];
+pub const ONLINE_PROVIDERS: [&str; 2] = ["deepseek", "custom"];
+pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
+pub const DEEPSEEK_MODEL: &str = "deepseek-flash";
+pub const ONLINE_DAILY_LIMIT_DEFAULT: u32 = 100;
+pub const ONLINE_DAILY_LIMIT_MAX: u32 = 10_000;
 
 pub fn data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("SHUNYU_APP_DIR") {
@@ -99,6 +104,12 @@ pub struct Config {
     pub llm_model: String,
     pub llm_threads: u32,
     pub llm_timeout_ms: u32,
+    /// 第三层：在线 API 整理（可选，默认关闭）。API Key 不入配置，存 Windows 凭据管理器。
+    pub online_enabled: bool,
+    pub online_provider: String,
+    pub online_base_url: String,
+    pub online_model: String,
+    pub online_daily_limit: u32,
     pub max_audio_seconds: u32,
     pub max_audio_bytes: usize,
     pub rules: Value,
@@ -129,6 +140,11 @@ impl Default for Config {
             llm_model: String::new(),
             llm_threads: 4,
             llm_timeout_ms: 9000,
+            online_enabled: false,
+            online_provider: "deepseek".to_string(),
+            online_base_url: DEEPSEEK_BASE_URL.to_string(),
+            online_model: DEEPSEEK_MODEL.to_string(),
+            online_daily_limit: ONLINE_DAILY_LIMIT_DEFAULT,
             max_audio_seconds: 60,
             max_audio_bytes: 2 * 1024 * 1024,
             rules: json!({}),
@@ -227,6 +243,22 @@ impl Config {
         if let Some(t) = j_int(v, "llm_timeout_ms") {
             cfg.llm_timeout_ms = t.clamp(1500, 20000) as u32;
         }
+        cfg.online_enabled = j_bool(v, "online_enabled", cfg.online_enabled);
+        if let Some(p) = obj.get("online_provider").and_then(j_str) {
+            let p = p.trim().to_ascii_lowercase();
+            if ONLINE_PROVIDERS.contains(&p.as_str()) {
+                cfg.online_provider = p;
+            }
+        }
+        if let Some(b) = obj.get("online_base_url").and_then(j_str) {
+            cfg.online_base_url = b.trim().to_string();
+        }
+        if let Some(m) = obj.get("online_model").and_then(j_str) {
+            cfg.online_model = m.trim().to_string();
+        }
+        if let Some(n) = j_int(v, "online_daily_limit") {
+            cfg.online_daily_limit = n.clamp(1, ONLINE_DAILY_LIMIT_MAX as i64) as u32;
+        }
         if let Some(s) = j_int(v, "max_audio_seconds") {
             cfg.max_audio_seconds = s.clamp(1, 60) as u32;
         }
@@ -270,6 +302,26 @@ impl Config {
             self.llm_timeout_ms = 9000;
         }
         self.llm_timeout_ms = self.llm_timeout_ms.clamp(1500, 20000);
+        if !ONLINE_PROVIDERS.contains(&self.online_provider.as_str()) {
+            self.online_provider = "deepseek".to_string();
+        }
+        self.online_base_url = self.online_base_url.trim().to_string();
+        self.online_model = self.online_model.trim().to_string();
+        if self.online_provider == "deepseek" {
+            self.online_base_url = DEEPSEEK_BASE_URL.to_string();
+            self.online_model = DEEPSEEK_MODEL.to_string();
+        } else {
+            if self.online_base_url.is_empty() {
+                self.online_base_url = DEEPSEEK_BASE_URL.to_string();
+            }
+            if self.online_model.is_empty() {
+                self.online_model = DEEPSEEK_MODEL.to_string();
+            }
+        }
+        if self.online_daily_limit == 0 {
+            self.online_daily_limit = ONLINE_DAILY_LIMIT_DEFAULT;
+        }
+        self.online_daily_limit = self.online_daily_limit.clamp(1, ONLINE_DAILY_LIMIT_MAX);
         self.restore_delay_ms = self.restore_delay_ms.min(5000);
         self.max_audio_seconds = self.max_audio_seconds.clamp(1, 60);
         if self.max_audio_bytes < 1024 {

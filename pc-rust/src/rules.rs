@@ -133,8 +133,8 @@ replacements: []
 #    replacement: "方案 $1"
 
 # 场景模板：手机端选择后，套用在整理完成的文本外层（{text} 为整理后的文本）
-# engine: rule（默认，仅套格式）| llm（先按 prompt 润色，再套 format；需在设置里启用本地模型润色）
-# prompt: engine 为 llm 时发给本地模型的整理要求（省略则用默认润色提示词）
+# engine: rule（默认，仅套格式）| llm（由本地模型润色或在线 API 整理，再套 format）
+# prompt: engine 为 llm 时发给整理模型的要求（省略则用默认提示词）
 templates:
   - id: todo
     name: 待办
@@ -145,6 +145,16 @@ templates:
   - id: quote
     name: 引用
     format: "> {text}"
+  - id: req
+    name: 需求整理
+    engine: llm
+    format: "{text}"
+    prompt: "你是产品需求整理助手。把用户的口述整理成结构化的 Vibe Coding 需求文档，使用 Markdown 输出，包含以下小节：## 目标、## 约束条件、## 验收标准。保留口述中的全部信息与数字，不添加未提及的功能，不写客套话；只输出文档正文。"
+  - id: minutes
+    name: 会议纪要
+    engine: llm
+    format: "{text}"
+    prompt: "你是会议纪要助手。把用户的口述整理成简洁的会议纪要，使用 Markdown 输出，包含以下小节：## 议题、## 结论、## 待办。待办尽量写明负责人与时间（仅限口述中提到的）；保留全部信息与数字，不编造内容；只输出纪要正文。"
 
 # 数字：依赖 SenseVoice 的 ITN（use_itn=true），保留开关备用
 numbers:
@@ -162,8 +172,8 @@ max_chars: 3000                   # 超过该字数时回退原文（不截断�
 
 pub const TEMPLATES_YAML_BLOCK: &str = r#"
 # 场景模板：手机端选择后，套用在整理完成的文本外层（{text} 为整理后的文本）
-# engine: rule（默认，仅套格式）| llm（先按 prompt 润色，再套 format；需在设置里启用本地模型润色）
-# prompt: engine 为 llm 时发给本地模型的整理要求（省略则用默认润色提示词）
+# engine: rule（默认，仅套格式）| llm（由本地模型润色或在线 API 整理，再套 format）
+# prompt: engine 为 llm 时发给整理模型的要求（省略则用默认提示词）
 templates:
   - id: todo
     name: 待办
@@ -174,7 +184,66 @@ templates:
   - id: quote
     name: 引用
     format: "> {text}"
+  - id: req
+    name: 需求整理
+    engine: llm
+    format: "{text}"
+    prompt: "你是产品需求整理助手。把用户的口述整理成结构化的 Vibe Coding 需求文档，使用 Markdown 输出，包含以下小节：## 目标、## 约束条件、## 验收标准。保留口述中的全部信息与数字，不添加未提及的功能，不写客套话；只输出文档正文。"
+  - id: minutes
+    name: 会议纪要
+    engine: llm
+    format: "{text}"
+    prompt: "你是会议纪要助手。把用户的口述整理成简洁的会议纪要，使用 Markdown 输出，包含以下小节：## 议题、## 结论、## 待办。待办尽量写明负责人与时间（仅限口述中提到的）；保留全部信息与数字，不编造内容；只输出纪要正文。"
 "#;
+
+/// 0.9.0 新增的在线长结构化模板（用于旧默认三项模板的自动追加）。
+const LLM_TEMPLATES_YAML: &str = r#"  - id: req
+    name: 需求整理
+    engine: llm
+    format: "{text}"
+    prompt: "你是产品需求整理助手。把用户的口述整理成结构化的 Vibe Coding 需求文档，使用 Markdown 输出，包含以下小节：## 目标、## 约束条件、## 验收标准。保留口述中的全部信息与数字，不添加未提及的功能，不写客套话；只输出文档正文。"
+  - id: minutes
+    name: 会议纪要
+    engine: llm
+    format: "{text}"
+    prompt: "你是会议纪要助手。把用户的口述整理成简洁的会议纪要，使用 Markdown 输出，包含以下小节：## 议题、## 结论、## 待办。待办尽量写明负责人与时间（仅限口述中提到的）；保留全部信息与数字，不编造内容；只输出纪要正文。"
+"#;
+
+/// 把 0.9.0 新增的 `req`/`minutes` 模板追加到旧默认三项 `templates:` 块末尾。
+fn append_llm_templates(text: &str) -> Option<String> {
+    let re = regex::Regex::new(r"^templates\s*:\s*(#.*)?$").ok()?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let start = lines.iter().position(|l| re.is_match(l.trim_end_matches(['\r', '\n'])))?;
+    let mut last_item: Option<usize> = None;
+    let mut i = start + 1;
+    while i < lines.len() {
+        let trim = lines[i].trim_end_matches(['\r', '\n']);
+        if trim.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        if trim.starts_with(' ') || trim.starts_with('\t') {
+            if !trim.trim_start().starts_with('#') {
+                last_item = Some(i);
+            }
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let last = last_item?;
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        out.push_str(line);
+        if idx == last {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(LLM_TEMPLATES_YAML);
+        }
+    }
+    Some(out)
+}
 
 pub fn parse_yaml_json(text: &str) -> Option<Value> {
     let v: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
@@ -450,6 +519,38 @@ pub fn upgrade_rules_file(path: &Path) -> bool {
     if !obj.contains_key("templates") {
         new_text = format!("{}\n{}", new_text.trim_end(), TEMPLATES_YAML_BLOCK);
         changed = true;
+    } else {
+        // 0.9.0：旧默认三项（todo/email/quote，无 engine/prompt）追加在线长结构化模板 req/minutes
+        let is_old_default = obj
+            .get("templates")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.len() == 3
+                    && arr.iter().zip(["todo", "email", "quote"]).all(|(it, id)| {
+                        it.get("id").and_then(|x| x.as_str()) == Some(id)
+                            && it.get("name").and_then(|x| x.as_str()).map(|n| !n.trim().is_empty()).unwrap_or(false)
+                            && it.get("format").and_then(|x| x.as_str()).map(|f| f.contains("{text}")).unwrap_or(false)
+                            && it.get("engine").is_none()
+                            && it.get("prompt").is_none()
+                    })
+            })
+            .unwrap_or(false);
+        if is_old_default {
+            if let Some(candidate) = append_llm_templates(&new_text) {
+                let ok = parse_yaml_json(&candidate)
+                    .and_then(|doc| doc.get("templates").and_then(|v| v.as_array()).cloned())
+                    .map(|arr| {
+                        arr.len() == 5
+                            && arr.iter().any(|x| x.get("id").and_then(|v| v.as_str()) == Some("req"))
+                            && arr.iter().any(|x| x.get("id").and_then(|v| v.as_str()) == Some("minutes"))
+                    })
+                    .unwrap_or(false);
+                if ok {
+                    new_text = candidate;
+                    changed = true;
+                }
+            }
+        }
     }
     if !obj.contains_key("replacements") {
         new_text = format!(

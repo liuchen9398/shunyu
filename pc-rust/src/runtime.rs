@@ -4,9 +4,10 @@ use crate::asr::{self, AsrEngine, AudioError, SherpaAsr, LONG_AUDIO_MAX_SECONDS}
 use crate::config::{self, Config, VERSION};
 use crate::inject;
 use crate::llm;
+use crate::online;
 use crate::rules::{self, EngineRules};
 use crate::store::{now_ts, Device, DeviceStore, HistoryItem, HistoryStore};
-use crate::text::clean_text;
+use crate::text::{clean_text, CleanResult};
 use chrono::Local;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +27,15 @@ pub const AUDIO_MAX_BYTES: usize = 12 * 1024 * 1024;
 struct Pending {
     text: String,
     ts: f64,
+}
+
+/// 三层整理（light 模式）的结果与状态。
+struct SmartOutcome {
+    text: String,
+    online: Value,
+    llm: Value,
+    online_ms: f64,
+    llm_ms: f64,
 }
 
 struct ModelState {
@@ -83,6 +93,8 @@ pub struct Runtime {
     model_cv: Condvar,
     /// 第二层：本地极小模型润色（可选，默认关闭；不可用时回退第一层规则结果）。
     pub llm: Arc<llm::LlmService>,
+    /// 第三层：在线 API 大模型整理（可选，默认关闭；Key 存 Windows 凭据管理器）。
+    pub online: online::OnlineService,
     pub server_state: Mutex<ServerState>,
 }
 
@@ -161,6 +173,7 @@ impl Runtime {
         };
         let paused = config.paused;
         let llm = Arc::new(llm::LlmService::new(data_dir.clone()));
+        let online = online::OnlineService::new(data_dir.clone());
         let rt = Arc::new(Self {
             config_file,
             data_dir,
@@ -176,6 +189,7 @@ impl Runtime {
             model: Mutex::new(model),
             model_cv: Condvar::new(),
             llm,
+            online,
             server_state: Mutex::new(ServerState::default()),
         });
         if async_load {
@@ -298,6 +312,14 @@ impl Runtime {
             self.history.lock().unwrap().set_keep(new_cfg.keep_history);
         }
         self.llm.apply_config(&old, &new_cfg);
+        if old.online_enabled != new_cfg.online_enabled
+            || old.online_provider != new_cfg.online_provider
+            || old.online_base_url != new_cfg.online_base_url
+            || old.online_model != new_cfg.online_model
+            || old.online_daily_limit != new_cfg.online_daily_limit
+        {
+            self.online.clear_last();
+        }
         Ok(new_cfg)
     }
 
@@ -490,6 +512,7 @@ impl Runtime {
             (st.ready, st.error.clone())
         };
         let llm_state = self.llm.health(&cfg);
+        let online_state = self.online.health(&cfg);
         json!({
             "ok": true,
             "version": VERSION,
@@ -504,8 +527,9 @@ impl Runtime {
             "long_max_seconds": LONG_AUDIO_MAX_SECONDS,
             "default_mode": cfg.default_mode,
             "dry_run": cfg.dry_run,
-            "features": ["text", "media", "long_audio", "edit_preview", "llm_local"],
+            "features": ["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"],
             "llm": llm_state,
+            "online": online_state,
             "text_max_chars": TEXT_MAX_CHARS,
             "media_max_bytes": MEDIA_MAX_BYTES,
             "audio_max_bytes": AUDIO_MAX_BYTES,
@@ -513,18 +537,24 @@ impl Runtime {
         })
     }
 
-    /// 第二层：本地极小模型润色（仅 light 模式、启用且有可用模型时）。
-    /// 任何缺失/超时/输出不合格都回退 `cleaned.text`（第一层结果）；`raw` 模式不调用。
-    fn apply_llm_layer(
+    /// 三层整理（仅 light 模式）：第三层在线 API（启用时优先）→ 失败回退第二层本地极小模型（启用时）
+    /// → 失败/未启用回退第一层 `cleaned.text`（规则结果，已套模板 format）。`raw` 模式不调用。
+    fn apply_smart_layer(
         &self,
         cfg: &Config,
         rules: &EngineRules,
-        cleaned: &crate::text::CleanResult,
+        cleaned: &CleanResult,
         mode: &str,
         template: Option<&str>,
-    ) -> (String, Value, f64) {
-        if mode != "light" || !cfg.llm_enabled {
-            return (cleaned.text.clone(), json!({"used": false, "status": "disabled"}), 0.0);
+    ) -> SmartOutcome {
+        if mode != "light" {
+            return SmartOutcome {
+                text: cleaned.text.clone(),
+                online: json!({"used": false, "status": "disabled"}),
+                llm: json!({"used": false, "status": "disabled"}),
+                online_ms: 0.0,
+                llm_ms: 0.0,
+            };
         }
         let tpl = template.and_then(|tid| {
             rules.templates.iter().find(|t| t.id == tid && t.format.contains("{text}"))
@@ -535,33 +565,112 @@ impl Runtime {
         } else {
             None
         };
-        match self.llm.polish(cfg, &cleaned.base, prompt) {
-            Ok(p) => {
-                let text = match tpl {
-                    Some(t) => t.format.replace("{text}", &p.text),
-                    None => p.text.clone(),
-                };
-                if text.trim().is_empty() {
-                    return (
-                        cleaned.text.clone(),
-                        json!({"used": false, "status": "fallback", "reason": "output_invalid", "ms": Self::round1(p.ms)}),
-                        p.ms,
-                    );
-                }
-                let mut info = json!({"used": true, "status": "ok", "model": p.model_id, "ms": Self::round1(p.ms)});
-                if tpl.is_some() {
-                    info["template_engine"] = json!(engine);
-                }
-                (text, info, p.ms)
+        let format_text = |txt: &str| -> String {
+            match tpl {
+                Some(t) => t.format.replace("{text}", txt),
+                None => txt.to_string(),
             }
-            Err(e) => {
-                let status = if e.reason == "disabled" || e.reason == "no_model" { "disabled" } else { "fallback" };
-                let mut info = json!({"used": false, "status": status, "reason": e.reason, "ms": Self::round1(e.ms)});
-                if tpl.is_some() {
-                    info["template_engine"] = json!(engine);
+        };
+
+        // 第三层：在线 API
+        let mut online_info = json!({"used": false, "status": "disabled"});
+        let mut online_ms = 0.0f64;
+        if cfg.online_enabled {
+            let provider = online::provider(cfg);
+            let model = online::model(cfg);
+            match self.online.polish(cfg, &cleaned.base, prompt) {
+                Ok(p) => {
+                    let text = format_text(&p.text);
+                    online_ms = p.ms;
+                    if !text.trim().is_empty() {
+                        let mut info = json!({
+                            "used": true,
+                            "status": "ok",
+                            "provider": p.provider,
+                            "model": p.model,
+                            "ms": Self::round1(p.ms),
+                            "usage": {
+                                "prompt_tokens": p.usage.prompt_tokens,
+                                "completion_tokens": p.usage.completion_tokens,
+                                "total_tokens": p.usage.total_tokens,
+                                "cache_hit_tokens": p.usage.cache_hit_tokens,
+                                "cache_miss_tokens": p.usage.cache_miss_tokens,
+                                "cost_yuan": p.cost_yuan.map(|c| (c * 1_000_000.0).round() / 1_000_000.0),
+                            }
+                        });
+                        if tpl.is_some() {
+                            info["template_engine"] = json!(engine);
+                        }
+                        return SmartOutcome {
+                            text,
+                            online: info,
+                            llm: json!({"used": false, "status": "skipped"}),
+                            online_ms,
+                            llm_ms: 0.0,
+                        };
+                    }
+                    let mut info = json!({
+                        "used": false, "status": "fallback", "reason": "invalid_output",
+                        "provider": provider, "model": model, "ms": Self::round1(p.ms)
+                    });
+                    if tpl.is_some() {
+                        info["template_engine"] = json!(engine);
+                    }
+                    online_info = info;
                 }
-                (cleaned.text.clone(), info, e.ms)
+                Err(e) => {
+                    online_ms = e.ms;
+                    let mut info = json!({
+                        "used": false, "status": "fallback", "reason": e.reason,
+                        "provider": provider, "model": model, "ms": Self::round1(e.ms)
+                    });
+                    if tpl.is_some() {
+                        info["template_engine"] = json!(engine);
+                    }
+                    online_info = info;
+                }
             }
+        }
+
+        // 第二层：本地极小模型
+        let mut llm_info = json!({"used": false, "status": "disabled"});
+        let mut llm_ms = 0.0f64;
+        if cfg.llm_enabled {
+            match self.llm.polish(cfg, &cleaned.base, prompt) {
+                Ok(p) => {
+                    let text = format_text(&p.text);
+                    llm_ms = p.ms;
+                    if !text.trim().is_empty() {
+                        let mut info = json!({"used": true, "status": "ok", "model": p.model_id, "ms": Self::round1(p.ms)});
+                        if tpl.is_some() {
+                            info["template_engine"] = json!(engine);
+                        }
+                        return SmartOutcome { text, online: online_info, llm: info, online_ms, llm_ms };
+                    }
+                    let mut info = json!({"used": false, "status": "fallback", "reason": "output_invalid", "ms": Self::round1(p.ms)});
+                    if tpl.is_some() {
+                        info["template_engine"] = json!(engine);
+                    }
+                    llm_info = info;
+                }
+                Err(e) => {
+                    llm_ms = e.ms;
+                    let status = if e.reason == "disabled" || e.reason == "no_model" { "disabled" } else { "fallback" };
+                    let mut info = json!({"used": false, "status": status, "reason": e.reason, "ms": Self::round1(e.ms)});
+                    if tpl.is_some() {
+                        info["template_engine"] = json!(engine);
+                    }
+                    llm_info = info;
+                }
+            }
+        }
+
+        SmartOutcome {
+            text: cleaned.text.clone(),
+            online: online_info,
+            llm: llm_info,
+            online_ms,
+            llm_ms,
         }
     }
 
@@ -675,12 +784,14 @@ impl Runtime {
         let cfg = self.config();
         let cleaned = clean_text(&raw_text, mode, &rules, template);
         let clean_ms = t_after_asr.elapsed().as_secs_f64() * 1000.0;
-        let (text, llm_info, llm_ms) = self.apply_llm_layer(&cfg, &rules, &cleaned, mode, template);
+        let SmartOutcome { text, online: online_info, llm: llm_info, online_ms, llm_ms } =
+            self.apply_smart_layer(&cfg, &rules, &cleaned, mode, template);
         let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         let timings = json!({
             "audio_ms": Self::round1(duration_ms),
             "asr_ms": Self::round1(asr_ms_total),
             "clean_ms": Self::round2(clean_ms),
+            "online_ms": Self::round1(online_ms),
             "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
             "segments": segment_count,
@@ -741,6 +852,7 @@ impl Runtime {
             "segments": segment_count,
             "timings": timings,
             "changes": cleaned.changes,
+            "online": online_info,
             "llm": llm_info,
         });
         if !cleaned.template.is_empty() {
@@ -754,7 +866,7 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s segs={} asr={:.1}ms clean={:.2}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
+            "[utt] id={} mode={} tpl={} auto_send={} audio={:.2}s segs={} asr={:.1}ms clean={:.2}ms online={} {:.0}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
             resp["id"].as_str().unwrap_or(""),
             mode,
             if cleaned.template.is_empty() { "-" } else { cleaned.template.as_str() },
@@ -763,6 +875,8 @@ impl Runtime {
             segment_count,
             asr_ms_total,
             clean_ms,
+            resp["online"]["status"].as_str().unwrap_or("-"),
+            online_ms,
             resp["llm"]["status"].as_str().unwrap_or("-"),
             llm_ms,
             total_ms,
@@ -794,15 +908,26 @@ impl Runtime {
         let t_start = Instant::now();
         let rules = self.effective_rules();
         let cfg = self.config();
-        let (text, changes, used_template, llm_info, llm_ms, clean_ms) = if mode == "light" {
-            let cleaned = clean_text(&raw_text, "light", &rules, template);
-            let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-            let (text, llm_info, llm_ms) = self.apply_llm_layer(&cfg, &rules, &cleaned, "light", template);
-            (text, cleaned.changes, cleaned.template, llm_info, llm_ms, clean_ms)
-        } else {
-            let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-            (raw_text.clone(), BTreeMap::new(), String::new(), json!({"used": false, "status": "disabled"}), 0.0, clean_ms)
-        };
+        let (text, changes, used_template, online_info, llm_info, online_ms, llm_ms, clean_ms) =
+            if mode == "light" {
+                let cleaned = clean_text(&raw_text, "light", &rules, template);
+                let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+                let SmartOutcome { text, online, llm, online_ms, llm_ms } =
+                    self.apply_smart_layer(&cfg, &rules, &cleaned, "light", template);
+                (text, cleaned.changes, cleaned.template, online, llm, online_ms, llm_ms, clean_ms)
+            } else {
+                let clean_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+                (
+                    raw_text.clone(),
+                    BTreeMap::new(),
+                    String::new(),
+                    json!({"used": false, "status": "disabled"}),
+                    json!({"used": false, "status": "disabled"}),
+                    0.0,
+                    0.0,
+                    clean_ms,
+                )
+            };
         if text.is_empty() {
             return Err(ApiError::new(422, "empty_text", "没有可发送的文本"));
         }
@@ -847,6 +972,7 @@ impl Runtime {
         let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         let timings = json!({
             "clean_ms": Self::round2(clean_ms),
+            "online_ms": Self::round1(online_ms),
             "llm_ms": Self::round1(llm_ms),
             "total_ms": Self::round1(total_ms),
         });
@@ -860,6 +986,7 @@ impl Runtime {
             "sent": sent,
             "timings": timings,
             "changes": changes,
+            "online": online_info,
             "llm": llm_info,
         });
         if !used_template.is_empty() {
@@ -873,13 +1000,15 @@ impl Runtime {
         }
         log::info!(
             target: "shunyu",
-            "[text] id={} mode={} tpl={} auto_send={} chars={} clean={:.2}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
+            "[text] id={} mode={} tpl={} auto_send={} chars={} clean={:.2}ms online={} {:.0}ms llm={} {:.0}ms total={:.1}ms sent={} | fg={:?}",
             resp["id"].as_str().unwrap_or(""),
             mode,
             if used_template.is_empty() { "-" } else { used_template.as_str() },
             auto_send,
             resp["text"].as_str().map(|s| s.chars().count()).unwrap_or(0),
             clean_ms,
+            resp["online"]["status"].as_str().unwrap_or("-"),
+            online_ms,
             resp["llm"]["status"].as_str().unwrap_or("-"),
             llm_ms,
             total_ms,

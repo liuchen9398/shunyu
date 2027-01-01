@@ -903,7 +903,17 @@ mod tests {
     #[test]
     fn m2_default_rules_templates_and_delete() {
         let eng = default_engine();
-        assert_eq!(eng.templates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["todo", "email", "quote"]);
+        assert_eq!(
+            eng.templates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["todo", "email", "quote", "req", "minutes"]
+        );
+        assert_eq!(eng.templates[0].engine, "rule");
+        let req = eng.templates.iter().find(|t| t.id == "req").unwrap();
+        assert_eq!(req.engine, "llm");
+        assert!(req.prompt.contains("验收标准"));
+        let minutes = eng.templates.iter().find(|t| t.id == "minutes").unwrap();
+        assert_eq!(minutes.engine, "llm");
+        assert!(minutes.prompt.contains("待办"));
         let cmds: Vec<(&str, &str)> = eng.command_map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert!(cmds.contains(&("删除上一句", DELETE_LAST_TOKEN)));
         assert!(cmds.contains(&("换行", "\n")));

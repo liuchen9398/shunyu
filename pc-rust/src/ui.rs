@@ -4,6 +4,7 @@ use crate::autostart;
 use crate::config::{self, Config, VERSION};
 use crate::diag::export_diagnostics;
 use crate::llm;
+use crate::online;
 use crate::rules::{self, DictItem};
 use crate::runtime::Runtime;
 use crate::store::{HistoryItem, now_ts};
@@ -51,6 +52,12 @@ struct SettingsForm {
     llm_enabled: bool,
     llm_model: String,
     llm_threads: String,
+    online_enabled: bool,
+    online_provider: String,
+    online_base_url: String,
+    online_model: String,
+    online_daily_limit: String,
+    online_key_input: String,
 }
 
 impl SettingsForm {
@@ -78,6 +85,12 @@ impl SettingsForm {
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
             llm_threads: cfg.llm_threads.to_string(),
+            online_enabled: cfg.online_enabled,
+            online_provider: cfg.online_provider.clone(),
+            online_base_url: cfg.online_base_url.clone(),
+            online_model: cfg.online_model.clone(),
+            online_daily_limit: cfg.online_daily_limit.to_string(),
+            online_key_input: String::new(),
         }
     }
 
@@ -107,6 +120,12 @@ impl SettingsForm {
             llm_enabled: cfg.llm_enabled,
             llm_model: llm::resolve_model_id(cfg),
             llm_threads: cfg.llm_threads.to_string(),
+            online_enabled: cfg.online_enabled,
+            online_provider: cfg.online_provider.clone(),
+            online_base_url: cfg.online_base_url.clone(),
+            online_model: cfg.online_model.clone(),
+            online_daily_limit: cfg.online_daily_limit.to_string(),
+            online_key_input: String::new(),
         }
     }
 
@@ -139,6 +158,27 @@ impl SettingsForm {
             .ok()
             .filter(|t| (1..=16).contains(t))
             .ok_or("润色线程数需为 1–16 的整数")?;
+        let daily_limit: u32 = self
+            .online_daily_limit
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (1..=config::ONLINE_DAILY_LIMIT_MAX).contains(n))
+            .ok_or("每日上限需为 1–10000 的整数")?;
+        let provider = if self.online_provider.trim() == "custom" { "custom" } else { "deepseek" };
+        let (online_base_url, online_model) = if provider == "deepseek" {
+            (config::DEEPSEEK_BASE_URL.to_string(), config::DEEPSEEK_MODEL.to_string())
+        } else {
+            let b = self.online_base_url.trim().to_string();
+            if !(b.starts_with("http://") || b.starts_with("https://")) {
+                return Err("接口地址需以 http:// 或 https:// 开头".to_string());
+            }
+            let m = self.online_model.trim().to_string();
+            if m.is_empty() {
+                return Err("模型名不能为空".to_string());
+            }
+            (b, m)
+        };
         let mut cfg = base.clone();
         cfg.host = self.hosts.get(self.host_idx).map(|(_, v)| v.clone()).unwrap_or_else(|| "0.0.0.0".to_string());
         cfg.port = port;
@@ -154,6 +194,11 @@ impl SettingsForm {
         cfg.llm_enabled = self.llm_enabled;
         cfg.llm_model = self.llm_model.trim().to_string();
         cfg.llm_threads = llm_threads;
+        cfg.online_enabled = self.online_enabled;
+        cfg.online_provider = provider.to_string();
+        cfg.online_base_url = online_base_url;
+        cfg.online_model = online_model;
+        cfg.online_daily_limit = daily_limit;
         Ok(cfg)
     }
 }
@@ -588,26 +633,38 @@ impl ShunyuApp {
         let old_threads = base.num_threads;
         let old_warmup = base.warmup;
         let want_autostart = self.settings.autostart;
-        match self.settings.build(&base) {
-            Err(e) => self.settings_msg = Some((e.to_string(), false)),
-            Ok(cfg) => match self.rt.apply_config(cfg.clone()) {
-                Err(e) => self.settings_msg = Some((format!("保存失败：{e}"), false)),
-                Ok(_) => {
-                    autostart::set_enabled(want_autostart);
-                    let mut notes: Vec<&str> = Vec::new();
-                    if cfg.host != old_host || cfg.port != old_port {
-                        notes.push("监听地址/端口修改需重启客户端后生效");
-                    }
-                    if cfg.num_threads != old_threads || cfg.warmup != old_warmup {
-                        notes.push("线程/预热修改需重启客户端后生效");
-                    }
-                    if notes.is_empty() {
-                        self.settings_msg = Some(("设置已保存".to_string(), true));
-                    } else {
-                        self.settings_msg = Some((format!("设置已保存；{}", notes.join("；")), false));
-                    }
+        let key_input = self.settings.online_key_input.trim().to_string();
+        let cfg = match self.settings.build(&base) {
+            Err(e) => {
+                self.settings_msg = Some((e.to_string(), false));
+                return;
+            }
+            Ok(c) => c,
+        };
+        if !key_input.is_empty() {
+            if let Err(e) = online::save_api_key(&key_input) {
+                self.settings_msg = Some((format!("保存 Key 失败：{e}"), false));
+                return;
+            }
+            self.settings.online_key_input.clear();
+        }
+        match self.rt.apply_config(cfg.clone()) {
+            Err(e) => self.settings_msg = Some((format!("保存失败：{e}"), false)),
+            Ok(_) => {
+                autostart::set_enabled(want_autostart);
+                let mut notes: Vec<&str> = Vec::new();
+                if cfg.host != old_host || cfg.port != old_port {
+                    notes.push("监听地址/端口修改需重启客户端后生效");
                 }
-            },
+                if cfg.num_threads != old_threads || cfg.warmup != old_warmup {
+                    notes.push("线程/预热修改需重启客户端后生效");
+                }
+                if notes.is_empty() {
+                    self.settings_msg = Some(("设置已保存".to_string(), true));
+                } else {
+                    self.settings_msg = Some((format!("设置已保存；{}", notes.join("；")), false));
+                }
+            }
         }
     }
 
@@ -1390,6 +1447,111 @@ impl ShunyuApp {
                     ui.add_sized([110.0, 24.0], Label::new(RichText::new("润色线程数").color(pal.muted).size(13.5)));
                     ui.add(TextEdit::singleline(&mut self.settings.llm_threads).desired_width(52.0));
                     ui.label(RichText::new("（1–16）").color(pal.muted).size(12.0));
+                });
+            });
+            ui.add_space(10.0);
+            card(ui, &pal, |ui, pal| {
+                section_label(ui, pal, "在线整理");
+                toggle_row(ui, pal, "启用在线整理", &mut self.settings.online_enabled);
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("服务").color(pal.muted).size(13.5)));
+                    let service_label = if self.settings.online_provider == "custom" { "自定义" } else { "DeepSeek" };
+                    egui::ComboBox::from_id_salt("cfg_online_provider")
+                        .width(300.0)
+                        .selected_text(RichText::new(service_label).color(pal.text))
+                        .show_ui(ui, |ui| {
+                            for (v, label) in [("deepseek", "DeepSeek"), ("custom", "自定义")] {
+                                if ui.selectable_label(self.settings.online_provider == v, label).clicked() {
+                                    self.settings.online_provider = v.to_string();
+                                }
+                            }
+                        });
+                });
+                if self.settings.online_provider == "custom" {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([110.0, 24.0], Label::new(RichText::new("接口地址").color(pal.muted).size(13.5)));
+                        ui.add(TextEdit::singleline(&mut self.settings.online_base_url).desired_width(360.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized([110.0, 24.0], Label::new(RichText::new("模型").color(pal.muted).size(13.5)));
+                        ui.add(TextEdit::singleline(&mut self.settings.online_model).desired_width(240.0));
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([110.0, 24.0], Label::new(RichText::new("模型").color(pal.muted).size(13.5)));
+                        ui.label(RichText::new(config::DEEPSEEK_MODEL).color(pal.text).size(13.5));
+                    });
+                }
+                let mut key_present = online::has_api_key();
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("API Key").color(pal.muted).size(13.5)));
+                    ui.add(
+                        TextEdit::singleline(&mut self.settings.online_key_input)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                    if key_present && secondary_button(ui, pal, "清除 Key").clicked() {
+                        match online::delete_api_key() {
+                            Ok(_) => {
+                                key_present = false;
+                                self.settings.online_key_input.clear();
+                                self.settings_msg = Some(("已清除 Key".to_string(), true));
+                            }
+                            Err(e) => {
+                                self.settings_msg = Some((format!("清除 Key 失败：{e}"), false));
+                            }
+                        }
+                    }
+                });
+                let cfg_now = self.rt.config();
+                let usage = self.rt.online.usage_snapshot();
+                let limit = cfg_now.online_daily_limit.clamp(1, config::ONLINE_DAILY_LIMIT_MAX);
+                let provider_ds = cfg_now.online_provider != "custom";
+                let last = self.rt.online.last_snapshot();
+                let (state_text, state_color) = if !cfg_now.online_enabled {
+                    ("未启用".to_string(), pal.muted)
+                } else if provider_ds && !key_present {
+                    ("未配置 Key".to_string(), pal.amber)
+                } else if usage.calls >= limit {
+                    ("已达今日上限".to_string(), pal.amber)
+                } else if let Some(l) = last.as_ref().filter(|l| l.status == "fallback") {
+                    let text = match l.reason.as_str() {
+                        "auth" => "鉴权失败",
+                        "insufficient_balance" => "余额不足",
+                        "rate_limit" => "触发限流",
+                        "timeout" => "请求超时",
+                        "network" => "网络错误",
+                        "invalid_output" => "输出异常",
+                        "too_long" => "文本过长",
+                        "missing_key" => "未配置 Key",
+                        "daily_limit" => "已达今日上限",
+                        _ => "服务异常",
+                    };
+                    (text.to_string(), pal.amber)
+                } else {
+                    ("已就绪".to_string(), pal.green)
+                };
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("状态").color(pal.muted).size(13.5)));
+                    ui.label(RichText::new(state_text).color(state_color).size(13.5));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("每日上限").color(pal.muted).size(13.5)));
+                    ui.add(TextEdit::singleline(&mut self.settings.online_daily_limit).desired_width(56.0));
+                    ui.label(RichText::new("（1–10000）").color(pal.muted).size(12.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 24.0], Label::new(RichText::new("今日调用").color(pal.muted).size(13.5)));
+                    let mut text = format!(
+                        "{} / {} · {} tokens",
+                        usage.calls,
+                        limit,
+                        usage.prompt_tokens + usage.completion_tokens
+                    );
+                    if provider_ds {
+                        text.push_str(&format!(" · ¥{:.4}", usage.cost_yuan));
+                    }
+                    ui.label(RichText::new(text).color(pal.text).size(13.5));
                 });
             });
             ui.add_space(10.0);

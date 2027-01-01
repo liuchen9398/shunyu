@@ -455,14 +455,26 @@ mod tests {
         assert_eq!(v["pc_name"], "TEST-PC");
         assert_eq!(v["default_mode"], "light");
         assert_eq!(v["model_ready"], true);
-        assert!(v["version"].as_str().unwrap().starts_with("0.8."));
-        assert_eq!(v["features"], json!(["text", "media", "long_audio", "edit_preview", "llm_local"]));
+        assert!(v["version"].as_str().unwrap().starts_with("0.9."));
+        assert_eq!(
+            v["features"],
+            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"])
+        );
         assert_eq!(v["llm"]["enabled"], false);
         assert_eq!(v["llm"]["model"], "qwen2.5-0.5b-instruct-q4_k_m");
         assert_eq!(v["llm"]["state"], "not_imported");
         assert_eq!(v["llm"]["model_ready"], false);
         assert_eq!(v["llm"]["loaded"], false);
         assert_eq!(v["llm"]["last_error"], Value::Null);
+        assert_eq!(v["online"]["enabled"], false);
+        assert_eq!(v["online"]["provider"], "deepseek");
+        assert_eq!(v["online"]["model"], "deepseek-flash");
+        assert_eq!(v["online"]["state"], "disabled");
+        assert_eq!(v["online"]["daily_limit"], 100);
+        assert_eq!(v["online"]["today"]["calls"], 0);
+        assert_eq!(v["online"]["last"], Value::Null);
+        assert!(v["online"].get("key").is_none());
+        assert!(v["online"].get("base_url").is_none());
         assert_eq!(v["text_max_chars"], 10000);
         assert_eq!(v["media_max_bytes"], 20 * 1024 * 1024);
         assert_eq!(v["long_max_seconds"], 300);
@@ -475,6 +487,13 @@ mod tests {
         assert_eq!(v["templates"][0]["id"], "todo");
         assert_eq!(v["templates"][0]["name"], "待办");
         assert_eq!(v["templates"][0]["engine"], "rule");
+        assert_eq!(v["templates"].as_array().unwrap().len(), 5);
+        assert_eq!(v["templates"][3]["id"], "req");
+        assert_eq!(v["templates"][3]["name"], "需求整理");
+        assert_eq!(v["templates"][3]["engine"], "llm");
+        assert_eq!(v["templates"][4]["id"], "minutes");
+        assert_eq!(v["templates"][4]["name"], "会议纪要");
+        assert_eq!(v["templates"][4]["engine"], "llm");
     }
 
     #[test]
@@ -1081,8 +1100,235 @@ mod tests {
         assert!(!crate::rules::upgrade_rules_file(&p2));
         let eng = crate::rules::load_rules_file(&p2);
         assert!(eng.command_map.iter().any(|(k, v)| k == "删除上一句" && v == crate::rules::DELETE_LAST_TOKEN));
-        assert_eq!(eng.templates.len(), 3);
+        assert_eq!(eng.templates.len(), 5);
+        assert!(eng.templates.iter().any(|t| t.id == "req" && t.engine == "llm"));
+        assert!(eng.templates.iter().any(|t| t.id == "minutes" && t.engine == "llm"));
         assert_eq!(crate::rules::load_rules_doc(&p2, false).is_some(), true);
         let _ = now_ts();
+    }
+
+    fn serve_online(
+        listener: std::net::TcpListener,
+        replies: Vec<(u16, String)>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            let mut reqs = Vec::new();
+            for (status, body) in replies {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf: Vec<u8> = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    match s.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                                let mut need = 0usize;
+                                for line in head.lines() {
+                                    if let Some(v) = line.strip_prefix("content-length:") {
+                                        need = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                                if buf.len() >= pos + 4 + need {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                reqs.push(String::from_utf8_lossy(&buf).to_string());
+                let reason = match status {
+                    200 => "OK",
+                    429 => "Too Many Requests",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+            reqs
+        })
+    }
+
+    #[test]
+    fn online_layer_priority_templates_and_fallback() {
+        let env = start_env();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ok1 = json!({
+            "choices": [{"message": {"content": "在线整理：明天开会。"}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17, "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 8}
+        })
+        .to_string();
+        let ok2 = json!({
+            "choices": [{"message": {"content": "## 目标\n\n- 在线结构化结果"}}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}
+        })
+        .to_string();
+        let handle = serve_online(
+            listener,
+            vec![
+                (200, ok1),
+                (200, ok2),
+                (429, r#"{"error":{"message":"rate limit"}}"#.to_string()),
+            ],
+        );
+        {
+            let mut cfg = env.rt.config();
+            cfg.online_enabled = true;
+            cfg.online_provider = "custom".to_string();
+            cfg.online_base_url = format!("http://127.0.0.1:{port}/v1");
+            cfg.online_model = "fake-model".to_string();
+            cfg.online_daily_limit = 10;
+            env.rt.apply_config(cfg).unwrap();
+        }
+        let req = |t: &str| serde_json::to_vec(&json!({"text": t})).unwrap();
+        let cancel = |id: &str| {
+            let body = serde_json::to_vec(&json!({"id": id})).unwrap();
+            let _ = j(env.port, "POST", "/api/cancel", Some(TOKEN), &[], &body);
+        };
+
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(
+            h["features"],
+            json!(["text", "media", "long_audio", "edit_preview", "llm_local", "online_api"])
+        );
+        assert_eq!(h["online"]["enabled"], true);
+        assert_eq!(h["online"]["provider"], "custom");
+        assert_eq!(h["online"]["model"], "fake-model");
+        assert_eq!(h["online"]["state"], "ready");
+        assert!(h["online"].get("base_url").is_none());
+        assert!(h["online"].get("key").is_none());
+
+        // 1) 在线成功：优先在线；llm 跳过；不使用规则结果
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], "在线整理：明天开会。");
+        assert_eq!(v["online"]["used"], true);
+        assert_eq!(v["online"]["status"], "ok");
+        assert_eq!(v["online"]["provider"], "custom");
+        assert_eq!(v["online"]["model"], "fake-model");
+        assert_eq!(v["online"]["usage"]["prompt_tokens"], 12);
+        assert_eq!(v["online"]["usage"]["completion_tokens"], 5);
+        assert_eq!(v["online"]["usage"]["cache_hit_tokens"], 4);
+        assert_eq!(v["online"]["usage"]["cost_yuan"], Value::Null);
+        assert_eq!(v["llm"]["status"], "skipped");
+        assert_eq!(v["llm"]["used"], false);
+        assert!(v["timings"]["online_ms"].is_number());
+        assert_eq!(v["timings"]["llm_ms"].as_f64(), Some(0.0));
+        cancel(v["id"].as_str().unwrap());
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(h["online"]["today"]["calls"], 1);
+        assert_eq!(h["online"]["today"]["prompt_tokens"], 12);
+        assert_eq!(h["online"]["last"]["status"], "ok");
+
+        // 2) engine: llm 模板（req）：把模板 prompt 发给在线，输出套 format
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/text?mode=light&auto_send=0&template=req",
+            Some(TOKEN),
+            &[],
+            &req(SAMPLE_RAW),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], "## 目标\n\n- 在线结构化结果");
+        assert_eq!(v["template"], "req");
+        assert_eq!(v["online"]["used"], true);
+        assert_eq!(v["online"]["template_engine"], "llm");
+        assert_eq!(v["llm"]["status"], "skipped");
+        cancel(v["id"].as_str().unwrap());
+
+        // 3) 在线失败（429）：回退规则（含 rule 模板 format），llm 未启用 → disabled
+        let (st, v) = j(
+            env.port,
+            "POST",
+            "/api/text?mode=light&auto_send=0&template=todo",
+            Some(TOKEN),
+            &[],
+            &req(SAMPLE_RAW),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], format!("- [ ] {SAMPLE_CLEAN}"));
+        assert_eq!(v["online"]["used"], false);
+        assert_eq!(v["online"]["status"], "fallback");
+        assert_eq!(v["online"]["reason"], "rate_limit");
+        assert_eq!(v["online"]["template_engine"], "rule");
+        assert_eq!(v["llm"]["status"], "disabled");
+        cancel(v["id"].as_str().unwrap());
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(h["online"]["today"]["calls"], 2);
+        assert_eq!(h["online"]["last"]["reason"], "rate_limit");
+
+        // 4) raw 模式不调用在线
+        let (st, v) = j(env.port, "POST", "/api/text?mode=raw&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_RAW);
+        assert_eq!(v["online"]["status"], "disabled");
+        assert_eq!(v["llm"]["status"], "disabled");
+        cancel(v["id"].as_str().unwrap());
+
+        // 5) 每日上限已满（限 1，今日已 2 次）：不再请求在线，直接回退
+        {
+            let mut cfg = env.rt.config();
+            cfg.online_daily_limit = 1;
+            env.rt.apply_config(cfg).unwrap();
+        }
+        let (_, h) = j(env.port, "GET", "/api/health", Some(TOKEN), &[], b"");
+        assert_eq!(h["online"]["state"], "daily_limit");
+        let (st, v) = j(env.port, "POST", "/api/text?mode=light&auto_send=0", Some(TOKEN), &[], &req(SAMPLE_RAW));
+        assert_eq!(st, 200);
+        assert_eq!(v["text"], SAMPLE_CLEAN);
+        assert_eq!(v["online"]["status"], "fallback");
+        assert_eq!(v["online"]["reason"], "daily_limit");
+        assert_eq!(v["llm"]["status"], "disabled");
+        cancel(v["id"].as_str().unwrap());
+
+        let reqs = handle.join().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[0].contains("\"model\":\"fake-model\""));
+        assert!(!reqs[0].to_ascii_lowercase().contains("\"thinking\""));
+        assert!(reqs[1].contains("Vibe Coding"));
+        assert!(!reqs[1].contains("只输出整理后的文本"));
+        assert!(reqs[2].contains("只输出整理后的文本"));
+    }
+
+    #[test]
+    fn old_default_templates_get_llm_templates_upgraded() {
+        let env = start_env();
+        let old_tpl = "fillers:\n  - 嗯\ncommands:\n  换行: \"\\n\"\n  新段落: \"\\n\\n\"\ntemplates:\n  - id: todo\n    name: 待办\n    format: \"- [ ] {text}\"\n  - id: email\n    name: 邮件\n    format: \"主题：{text}\"\n  - id: quote\n    name: 引用\n    format: \"> {text}\"\nreplacements: []\n";
+        let p = env.dir.join("old_default_rules.yaml");
+        std::fs::write(&p, old_tpl).unwrap();
+        crate::rules::ensure_rules_file(&p);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("id: req") && text.contains("id: minutes"));
+        assert!(text.contains("需求整理") && text.contains("会议纪要"));
+        let eng = crate::rules::load_rules_file(&p);
+        assert_eq!(
+            eng.templates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["todo", "email", "quote", "req", "minutes"]
+        );
+        assert_eq!(eng.templates[3].engine, "llm");
+        assert_eq!(eng.templates[4].engine, "llm");
+        // 幂等
+        assert!(!crate::rules::upgrade_rules_file(&p));
+
+        // 自定义模板不自动追加
+        let custom = env.dir.join("custom_rules.yaml");
+        std::fs::write(
+            &custom,
+            "fillers:\n  - 嗯\ncommands:\n  换行: \"\\n\"\n  新段落: \"\\n\\n\"\ntemplates:\n  - id: mine\n    name: 我的模板\n    format: \"【{text}】\"\nreplacements: []\n",
+        )
+        .unwrap();
+        crate::rules::ensure_rules_file(&custom);
+        let ctext = std::fs::read_to_string(&custom).unwrap();
+        assert!(!ctext.contains("id: req") && !ctext.contains("id: minutes"));
+        assert_eq!(crate::rules::load_rules_file(&custom).templates.len(), 1);
     }
 }
