@@ -446,14 +446,14 @@ impl NoticeWindow {
             };
             // 重复注册会返回 0，可忽略（同一进程仅创建一个）
             RegisterClassW(&wc);
-            let title_w: Vec<u16> = "瞬语".encode_utf16().chain(std::iter::once(0)).collect();
             let scale = dpi_scale();
             let width = (430.0 * scale).round() as i32;
             let height = (104.0 * scale).round() as i32;
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class_w.as_ptr(),
-                title_w.as_ptr(),
+                // 不设窗口标题：避免与主窗口同名（主窗口靠 FindWindowW("瞬语") 定位）
+                std::ptr::null(),
                 WS_POPUP,
                 0,
                 0,
