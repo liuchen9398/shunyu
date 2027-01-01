@@ -27,7 +27,39 @@ use std::time::{Duration, Instant};
 
 enum BgMsg {
     FwExists(bool),
+    FwBlocked(Vec<String>),
     FwAdd(bool),
+}
+
+/// 后台检查防火墙：端口允许规则是否存在 + 是否存在针对当前程序 exe 的入站阻止规则。
+fn spawn_firewall_check(tx: Sender<BgMsg>, port: u16, retry: bool) {
+    std::thread::spawn(move || {
+        // 启动瞬间系统可能仍在初始化网络/防火墙，首检失败时稍后重试一次
+        let mut ok = crate::firewall::firewall_rule_exists(port);
+        if retry && !ok {
+            std::thread::sleep(Duration::from_millis(1200));
+            ok = crate::firewall::firewall_rule_exists(port);
+        }
+        let blocked = crate::firewall::blocking_rules_for_current_exe();
+        match &blocked {
+            Some(list) if !list.is_empty() => {
+                log::warn!(
+                    target: "shunyu",
+                    "[firewall] 入站允许规则 port={port} ok={ok} · 检测到程序级阻止规则 {list:?}（可在配对页/设置页点“修复防火墙规则…”清理）"
+                );
+            }
+            Some(_) => {
+                log::info!(target: "shunyu", "[firewall] 入站允许规则 port={port} ok={ok} · 无程序级阻止规则");
+            }
+            None => {
+                log::warn!(target: "shunyu", "[firewall] 入站允许规则 port={port} ok={ok} · 阻止规则检测失败（netsh 无输出）");
+            }
+        }
+        let _ = tx.send(BgMsg::FwExists(ok));
+        if let Some(list) = blocked {
+            let _ = tx.send(BgMsg::FwBlocked(list));
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -587,6 +619,7 @@ pub struct ShunyuApp {
     bg_tx: Sender<BgMsg>,
     bg_rx: Receiver<BgMsg>,
     fw_exists: Option<bool>,
+    fw_blocked: Vec<String>,
     fw_busy: bool,
     fw_port: u16,
     // 退出
@@ -631,21 +664,10 @@ impl ShunyuApp {
                 }
             }
         }
-        // 防火墙检查
+        // 防火墙检查（允许规则 + 程序级阻止规则）
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let fw_port = rt.config().port;
-        {
-            let tx = bg_tx.clone();
-            std::thread::spawn(move || {
-                // 启动瞬间系统可能仍在初始化网络/防火墙，首检失败时稍后重试一次
-                let ok = crate::firewall::firewall_rule_exists(fw_port);
-                if !ok {
-                    std::thread::sleep(Duration::from_millis(1200));
-                }
-                let ok = ok || crate::firewall::firewall_rule_exists(fw_port);
-                let _ = tx.send(BgMsg::FwExists(ok));
-            });
-        }
+        spawn_firewall_check(bg_tx.clone(), fw_port, true);
         let cfg = rt.config();
         let settings = SettingsForm::placeholder(&cfg);
         let settings_baseline = settings.clone();
@@ -685,6 +707,7 @@ impl ShunyuApp {
             bg_tx,
             bg_rx,
             fw_exists: None,
+            fw_blocked: Vec::new(),
             fw_busy: false,
             fw_port,
             exiting: false,
@@ -706,14 +729,11 @@ impl ShunyuApp {
             self.refresh_ips();
         }
         if pane == Pane::Pairing {
-            // 进入配对页时重新检查防火墙（启动瞬间的检测可能失败或规则之后才添加）
+            // 进入配对页时重新检查防火墙（启动瞬间的检测可能失败，或系统之后为程序生成了阻止规则）
             let port = self.rt.config().port;
             self.fw_port = port;
-            if self.fw_exists != Some(true) && !self.fw_busy {
-                let tx = self.bg_tx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(port)));
-                });
+            if !self.fw_busy {
+                spawn_firewall_check(self.bg_tx.clone(), port, false);
             }
         }
         if pane == Pane::Settings {
@@ -902,6 +922,19 @@ impl ShunyuApp {
             let ok = crate::firewall::add_firewall_rule(port);
             let _ = tx.send(BgMsg::FwAdd(ok));
             let _ = tx.send(BgMsg::FwExists(crate::firewall::firewall_rule_exists(port)));
+            let blocked = crate::firewall::blocking_rules_for_current_exe();
+            match &blocked {
+                Some(list) if list.is_empty() => {
+                    log::info!(target: "shunyu", "[firewall] 修复完成 port={port} ok={ok}：无程序级阻止规则");
+                }
+                Some(list) => {
+                    log::warn!(target: "shunyu", "[firewall] 修复后仍检测到程序级阻止规则 {list:?}");
+                }
+                None => {}
+            }
+            if let Some(list) = blocked {
+                let _ = tx.send(BgMsg::FwBlocked(list));
+            }
         });
     }
 
@@ -929,6 +962,7 @@ impl ShunyuApp {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgMsg::FwExists(v) => self.fw_exists = Some(v),
+                BgMsg::FwBlocked(v) => self.fw_blocked = v,
                 BgMsg::FwAdd(ok) => {
                     self.fw_busy = false;
                     if ok {
@@ -1279,6 +1313,22 @@ impl ShunyuApp {
     // ------------------------------------------------------------ 页面：配对
 
     fn firewall_widget(&mut self, ui: &mut Ui, pal: &Palette, port: u16) {
+        // 程序级阻止规则优先于端口允许规则：存在时即使允许规则在也会被拦截，优先提示并可一键修复
+        if !self.fw_blocked.is_empty() {
+            ui.label(icon_job(
+                ICON_WARNING,
+                &format!("检测到阻止规则（{} 条），手机可能连不上", self.fw_blocked.len()),
+                pal.amber,
+                13.5,
+            ));
+            ui.add_space(4.0);
+            if self.fw_busy {
+                ui.label(RichText::new("等待管理员确认…").color(pal.muted));
+            } else if secondary_icon_button(ui, pal, ICON_ADD, "修复防火墙规则…").clicked() {
+                self.start_add_firewall();
+            }
+            return;
+        }
         match self.fw_exists {
             Some(true) => {
                 ui.label(icon_job(
