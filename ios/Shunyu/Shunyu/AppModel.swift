@@ -1116,7 +1116,13 @@ final class AppModel: ObservableObject {
         r.updateMeters()
         let db = r.averagePower(forChannel: 0)
         let norm = max(0, min(1, (db + 50) / 50))
-        level = Float(max(0.1, norm))
+        let raw = Float(max(0.1, norm))
+        // 快起慢落：让电平条与喇叭背光平滑跟随音量，保留一点余韵
+        if raw > level {
+            level += (raw - level) * 0.65
+        } else {
+            level += (raw - level) * 0.16
+        }
         elapsed = Date().timeIntervalSince(recordingStart)
         if elapsed >= recordLimit {
             finishRecordingAndUpload()

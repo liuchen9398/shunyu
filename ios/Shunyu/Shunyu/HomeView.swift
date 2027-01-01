@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct HomeView: View {
@@ -11,7 +12,7 @@ struct HomeView: View {
         VStack(spacing: 0) {
             TopBarView()
             if !compact {
-                GrilleView(isRecording: model.phase == .recording)
+                GrilleView(isRecording: model.phase == .recording, level: model.level, canceling: model.inCancelZone)
                     .padding(.top, 6)
             }
             StatusLineView()
@@ -117,6 +118,14 @@ struct ScrewView: View {
 
 struct GrilleView: View {
     let isRecording: Bool
+    var level: Float = 0
+    var canceling: Bool = false
+
+    /// 录音时随音量变化的暖光强度（0–0.85）；停止或取消区为 0。
+    private var glow: Double {
+        guard isRecording, !canceling else { return 0 }
+        return Double(min(0.85, max(0, (level - 0.08) / 0.72)))
+    }
 
     var body: some View {
         ZStack {
@@ -131,7 +140,7 @@ struct GrilleView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(Color(hex: 0x1a211c))
                 .overlay(
-                    GrilleMesh()
+                    GrilleMesh(isRecording: isRecording, level: level, canceling: canceling)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 )
                 .overlay(
@@ -141,6 +150,12 @@ struct GrilleView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(Color.black.opacity(0.58), lineWidth: 1)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Palette.amber.opacity(glow * 0.42), lineWidth: 2.2)
+                        .blur(radius: 6)
+                        .allowsHitTesting(false)
                 )
                 .padding(6)
 
@@ -154,6 +169,7 @@ struct GrilleView: View {
         }
         .frame(height: 152)
         .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 10)
+        .shadow(color: Palette.amber.opacity(glow * 0.36), radius: 16, x: 0, y: 5)
     }
 
     private var txBadge: some View {
@@ -228,22 +244,115 @@ struct RivetView: View {
 }
 
 struct GrilleMesh: View {
+    let isRecording: Bool
+    var level: Float = 0
+    var canceling: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var glowing: Bool { isRecording && !canceling }
+    private var animating: Bool { glowing && !reduceMotion }
+
+    /// 暗孔 + 7 档暖光（暗红棕 → 琥珀 → 灯芯高亮）。
+    private static let holeColors: [Color] = [
+        Color(hex: 0x050806, alpha: 0.94),
+        Color(hex: 0x1c120b),
+        Color(hex: 0x3d1d0d),
+        Color(hex: 0x6e300f),
+        Color(hex: 0xa64916),
+        Color(hex: 0xd9711f),
+        Color(hex: 0xff9b3d),
+        Color(hex: 0xffc887),
+    ]
+    private static let haloAlphas: [CGFloat] = [0.055, 0.085, 0.12]
+
     var body: some View {
-        Canvas { context, size in
-            let spacing: CGFloat = 9
-            let r: CGFloat = 2.05
-            var y: CGFloat = 5
-            while y < size.height {
-                var x: CGFloat = 5
-                while x < size.width {
-                    let hole = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                    context.fill(Path(ellipseIn: hole), with: .color(Color(hex: 0x050806).opacity(0.94)))
-                    let rim = CGRect(x: x - r + 0.7, y: y - r + 0.7, width: r * 2, height: r * 2)
-                    context.fill(Path(ellipseIn: rim), with: .color(Color.white.opacity(0.045)))
-                    x += spacing
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animating)) { timeline in
+            Canvas { context, size in
+                let t = animating ? timeline.date.timeIntervalSinceReferenceDate : 0
+                let lv = CGFloat(max(0, min(1, level)))
+                // 静音（约 0.1）几乎不亮，说话时（0.5–1）驱动出明显的背光闪烁
+                let drive: CGFloat = glowing ? max(0, min(1, (lv - 0.08) / 0.72)) : 0
+
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0x202822)))
+
+                let spacing: CGFloat = 9
+                let r: CGFloat = 2.05
+                let buckets = 8
+                var holePaths = [Path](repeating: Path(), count: buckets)
+                var haloPaths = [Path](repeating: Path(), count: 3)
+                var rimPath = Path()
+                let center = CGPoint(x: size.width * 0.5, y: size.height * 0.56)
+
+                var y: CGFloat = 5
+                var row = 0
+                while y < size.height {
+                    var x: CGFloat = 5
+                    var col = 0
+                    while x < size.width {
+                        let hole = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                        rimPath.addEllipse(in: CGRect(x: x - r + 0.7, y: y - r + 0.7, width: r * 2, height: r * 2))
+                        var bucket = 0
+                        if drive > 0.001 {
+                            let dx = (x - center.x) / size.width
+                            let dy = (y - center.y) / size.height
+                            let dist = min(1.2, sqrt(dx * dx + dy * dy) / 0.62)
+                            let spatial = max(0.35, 1 - dist * 0.68)
+                            let shimmer: CGFloat
+                            if reduceMotion {
+                                shimmer = 0.82
+                            } else {
+                                // 每个孔错开相位：内部灯光随声音强弱不均匀地闪动
+                                let p1 = sin(t * 8.6 + Double(col) * 0.83 + Double(row) * 1.27)
+                                let p2 = sin(t * 14.5 - Double(col) * 0.61 + Double(row) * 0.92)
+                                shimmer = CGFloat(max(0.08, min(1, 0.58 + 0.27 * p1 + 0.15 * p2)))
+                            }
+                            let intensity = max(0, min(1, drive * (0.58 + 0.42 * spatial) * shimmer * 1.75))
+                            bucket = min(buckets - 1, Int(intensity * CGFloat(buckets - 1) + 0.5))
+                            if intensity > 0.22 {
+                                let hb = min(2, Int(intensity * 3.0))
+                                haloPaths[hb].addEllipse(in: hole.insetBy(dx: -1.7, dy: -1.7))
+                            }
+                        }
+                        holePaths[bucket].addEllipse(in: hole)
+                        x += spacing
+                        col += 1
+                    }
+                    y += spacing
+                    row += 1
                 }
-                y += spacing
+
+                // 孔外暖光（低/中/高三档叠加）
+                for i in 0..<3 where !haloPaths[i].isEmpty {
+                    context.fill(haloPaths[i], with: .color(Palette.amber.opacity(Double(Self.haloAlphas[i] * drive))))
+                }
+                // 孔洞（暗孔 + 暖光档位，按累积路径批量绘制）
+                for i in 0..<buckets where !holePaths[i].isEmpty {
+                    context.fill(holePaths[i], with: .color(Self.holeColors[i]))
+                }
+                // 原版孔缘微高光
+                context.fill(rimPath, with: .color(Color.white.opacity(0.045)))
+
+                // 整体暖色泛光（叠加在面板上，带轻微呼吸闪烁）
+                if glowing && drive > 0.001 {
+                    let flicker: CGFloat
+                    if reduceMotion {
+                        flicker = 0.72
+                    } else {
+                        flicker = CGFloat(max(0.35, min(1, 0.66 + 0.24 * sin(t * 11.0) + 0.10 * sin(t * 23.0))))
+                    }
+                    let radius = max(size.width, size.height) * 0.72
+                    let grad = Gradient(colors: [
+                        Color(hex: 0xffb45a).opacity(Double(min(0.34, 0.22 * drive * flicker))),
+                        Color(hex: 0xff9b3d).opacity(Double(min(0.14, 0.08 * drive * flicker))),
+                        Color.clear,
+                    ])
+                    context.fill(
+                        Path(CGRect(origin: .zero, size: size)),
+                        with: .radialGradient(grad, center: center, startRadius: 0, endRadius: radius)
+                    )
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(hex: 0x202822))
     }
@@ -539,33 +648,55 @@ struct DisplayCardView: View {
 struct LevelBarsView: View {
     let level: Float
     let active: Bool
-    private let pattern: [CGFloat] = [0.35, 0.55, 0.82, 0.45, 0.95, 0.7, 0.4, 0.88, 0.6, 0.92, 0.52, 0.36]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let pattern: [CGFloat] = [0.35, 0.55, 0.82, 0.45, 0.95, 0.7, 0.4, 0.88, 0.6, 0.92, 0.52, 0.36]
+    private let barWidth: CGFloat = 4
+    private let barSpacing: CGFloat = 4
 
     var body: some View {
-        HStack(alignment: .center, spacing: 4) {
-            ForEach(0..<pattern.count, id: \.self) { index in
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: active
-                                ? [Palette.amberHi, Palette.amber]
-                                : [Palette.dim.opacity(0.6), Palette.dim.opacity(0.35)],
-                            startPoint: .top,
-                            endPoint: .bottom
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !active || reduceMotion)) { timeline in
+            Canvas { context, size in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let lv = CGFloat(max(0.08, min(1, level)))
+                let animating = active && !reduceMotion
+                let energy: CGFloat = animating ? (0.14 + 0.86 * lv) : (active ? (0.28 + 0.52 * lv) : 0.42)
+                let count = Self.pattern.count
+                let totalW = CGFloat(count) * barWidth + CGFloat(count - 1) * barSpacing
+                let startX = (size.width - totalW) / 2
+                let midY = size.height / 2
+                for i in 0..<count {
+                    let base = Self.pattern[i]
+                    let wave: CGFloat
+                    if animating {
+                        // 两道错相位的行波叠加：竖线随音量起伏，视觉上像声波从左往右流动
+                        let p1 = sin(t * 6.8 - Double(i) * 0.62)
+                        let p2 = sin(t * 11.7 + Double(i) * 1.43)
+                        wave = CGFloat(max(0, min(1, 0.5 + 0.34 * p1 + 0.16 * p2)))
+                    } else {
+                        wave = 0.55
+                    }
+                    let factor = max(0.06, min(1, base * energy * (0.42 + 0.58 * wave) + (animating ? 0.04 : 0)))
+                    let h = max(5, min(size.height, 5 + (size.height - 5) * factor))
+                    let rect = CGRect(x: startX + CGFloat(i) * (barWidth + barSpacing), y: midY - h / 2, width: barWidth, height: h)
+                    let path = Path(roundedRect: rect, cornerRadius: barWidth / 2)
+                    let topColor: Color = active ? Palette.amberHi : Palette.dim.opacity(0.55)
+                    let bottomColor: Color = active ? Palette.amber : Palette.dim.opacity(0.35)
+                    context.fill(
+                        path,
+                        with: .linearGradient(
+                            Gradient(colors: [topColor, bottomColor]),
+                            startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                            endPoint: CGPoint(x: rect.midX, y: rect.maxY)
                         )
                     )
-                    .frame(width: 4, height: barHeight(index))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity)
         .frame(height: 24)
-        .animation(.easeOut(duration: 0.08), value: level)
-    }
-
-    private func barHeight(_ index: Int) -> CGFloat {
-        let base = pattern[index]
-        let lv = CGFloat(max(0.08, min(1, level)))
-        let h = 5 + (base * 0.55 + lv * base * 0.45) * 19
-        return max(5, min(24, h))
+        .shadow(color: Palette.amber.opacity(active ? 0.25 : 0), radius: 5)
     }
 }
 
