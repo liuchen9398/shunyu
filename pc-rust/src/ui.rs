@@ -472,7 +472,7 @@ fn primary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> eg
         v.widgets.active.bg_stroke = Stroke::NONE;
         ui.add(
             egui::Button::new(icon_job(icon, text, pal.on_accent, 14.0))
-                .wrap_mode(egui::text::TextWrapMode::Extend),
+                .wrap_mode(egui::TextWrapMode::Extend),
         )
     })
     .inner
@@ -486,7 +486,7 @@ fn secondary_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> 
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
         ui.add(
             egui::Button::new(icon_job(icon, text, pal.text, 13.5))
-                .wrap_mode(egui::text::TextWrapMode::Extend),
+                .wrap_mode(egui::TextWrapMode::Extend),
         )
     })
     .inner
@@ -508,7 +508,7 @@ fn danger_icon_button(ui: &mut Ui, pal: &Palette, icon: &str, text: &str) -> egu
         v.widgets.active.bg_stroke = Stroke::new(1.0, pal.red);
         ui.add(
             egui::Button::new(icon_job(icon, text, pal.red, 13.5))
-                .wrap_mode(egui::text::TextWrapMode::Extend),
+                .wrap_mode(egui::TextWrapMode::Extend),
         )
     })
     .inner
