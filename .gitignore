@@ -21,6 +21,7 @@ ios/ShunyuM0/build/
 ios/ShunyuM0/build-out/
 ios/Shunyu/Shunyu.xcodeproj/
 ios/Shunyu/Shunyu/Info.plist
+ios/Shunyu/ShunyuShare/Info.plist
 ios/Shunyu/build/
 ios/Shunyu/build-out/
 DerivedData/

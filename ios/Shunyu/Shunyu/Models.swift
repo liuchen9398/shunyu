@@ -32,21 +32,16 @@ enum PairURI {
 }
 
 enum PairingStore {
-    private static let key = "pairConfig"
-
     static func load() -> PairConfig? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(PairConfig.self, from: data)
+        SharedStore.loadPairing()
     }
 
     static func save(_ config: PairConfig) {
-        if let data = try? JSONEncoder().encode(config) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
+        SharedStore.savePairing(config)
     }
 
     static func clear() {
-        UserDefaults.standard.removeObject(forKey: key)
+        SharedStore.clearPairing()
     }
 }
 

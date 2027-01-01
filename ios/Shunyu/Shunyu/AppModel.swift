@@ -99,9 +99,7 @@ final class AppModel: ObservableObject {
         static let hapticsEnabled = "hapticsEnabled"
         static let keepHistory = "keepHistory"
         static let history = "history"
-        static let deviceId = "deviceId"
         static let template = "template"
-        static let outbox = "outbox"
     }
 
     private enum HapticKind {
@@ -115,13 +113,7 @@ final class AppModel: ObservableObject {
         let loaded = PairingStore.load()
         self.pairing = loaded
         self.pcName = loaded?.name ?? "电脑"
-        if let saved = d.string(forKey: Keys.deviceId) {
-            self.deviceId = saved
-        } else {
-            let newId = UUID().uuidString
-            d.set(newId, forKey: Keys.deviceId)
-            self.deviceId = newId
-        }
+        self.deviceId = SharedStore.deviceId()
         self.sendDirect = d.bool(forKey: Keys.sendDirect)
         self.cleanMode = d.string(forKey: Keys.cleanMode) ?? "light"
         self.keepScreenOn = d.object(forKey: Keys.keepScreenOn) as? Bool ?? true
@@ -132,10 +124,7 @@ final class AppModel: ObservableObject {
            let items = try? JSONDecoder().decode([HistoryItem].self, from: data) {
             self.history = Array(items.prefix(20))
         }
-        if let data = d.data(forKey: Keys.outbox),
-           let items = try? JSONDecoder().decode([OutboxItem].self, from: data) {
-            self.outbox = items
-        }
+        self.outbox = SharedStore.loadOutbox()
         self.interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
@@ -476,11 +465,7 @@ final class AppModel: ObservableObject {
     // MARK: - 文本投送
 
     private func persistOutbox() {
-        if let data = try? JSONEncoder().encode(outbox) {
-            defaults.set(data, forKey: Keys.outbox)
-        } else {
-            defaults.removeObject(forKey: Keys.outbox)
-        }
+        SharedStore.saveOutbox(outbox)
     }
 
     private func enqueueOutbox(_ text: String) {
@@ -1083,6 +1068,11 @@ final class AppModel: ObservableObject {
 
     func appDidBecomeActive() {
         updateIdleTimer()
+        // 分享扩展可能向共享离线队列追加了条目，回到前台时同步一次
+        let sharedOutbox = SharedStore.loadOutbox()
+        if sharedOutbox != outbox {
+            outbox = sharedOutbox
+        }
         if pairing != nil {
             Task { _ = await refreshHealth() }
         }
