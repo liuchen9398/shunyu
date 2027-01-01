@@ -27,7 +27,9 @@ struct RootView: View {
                     .transition(.opacity)
                     .zIndex(0)
                 if model.showSettings {
-                    pageLayer { SettingsView() }
+                    // 设置页为原生系统样式（自带不透明系统背景），不再套复古金属背景
+                    SettingsView()
+                        .transition(pageTransition)
                         .zIndex(3)
                 }
                 if model.showHistory {
@@ -47,7 +49,7 @@ struct RootView: View {
                 .zIndex(20)
         }
         .environmentObject(model)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .task { model.bootstrap() }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -59,6 +61,14 @@ struct RootView: View {
         .onReceive(Timer.publish(every: 6, on: .main, in: .common).autoconnect()) { _ in
             model.periodicReconnect()
         }
+    }
+
+    /// 只有设置页显示（且其上没有其它复古风格页面）时跟随系统外观，其余页面保持暗色。
+    private var preferredScheme: ColorScheme? {
+        if model.showSettings && !model.showHistory && !model.showPairing && !model.showSend {
+            return nil
+        }
+        return .dark
     }
 
     /// 二级页面统一使用不透明背景 + 从右滑入过渡，避免透出下层页面造成重叠观感。
