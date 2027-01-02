@@ -1,4 +1,4 @@
-# 瞬语 — Windows 原生客户端（Rust，`0.10.14-native`）
+# 瞬语 — Windows 原生客户端（Rust，`0.10.15-native`）
 
 > 用 **Rust + egui/eframe** 重写的原生 Windows 桌面客户端，替代 Python 托盘版作为当前主客户端。
 > 兼容 iOS「瞬语」0.5–0.10.5 的语音（含长语音）、文字、媒体投送与编辑预览协议；配置/规则/历史/设备/Token 全部沿用 `%APPDATA%\shunyu`，**无需重新配对**。
@@ -25,7 +25,7 @@
 - **全局快捷键**：`Ctrl+Alt+Space` 暂停/恢复接收、`Ctrl+Alt+R` 重贴最近一条（可在设置里关闭）
 - **手机文字投送**：`POST /api/text`（默认原样，仅裁剪首尾空白；`mode=light` 走规则整理）；iOS 顶栏发送入口（粘贴/发送）、离线队列自动重试
 - **手机图片/文件投送**：`POST /api/media`（PNG/PDF ≤20 MB）保存到 `%APPDATA%\shunyu\inbox` 并记录到 `inbox.json` 索引（最多 200 条，启动加载时过滤已删除文件）；PNG 可同时写入剪贴板（`CF_DIB`）供直接 Ctrl+V；iOS 相册、系统文档扫描、OCR、分享扩展可发；`GET/DELETE /api/inbox` 查看/清空
-- **接收提醒（0.10.9–0.10.12）**：手机文本（`/api/text`）、语音（`/api/utterance` 成功识别）、图片/PDF（`/api/media` 保存成功）到达 PC 后触发一次提醒（`Runtime` 回调 → `SharedUi` 队列 → 托盘线程）：
+- **接收提醒（0.10.9–0.10.12；0.10.15 调整触发时机）**：语音/文本仅在**真正发送成功**后触发一次提醒（直发 `auto_send=1` 注入成功，或预览确认后 `/api/commit` 注入成功；摘要取最终提交文本，编辑后按编辑文本）；预览确认松手识别完成只暂存待发送、**不提醒**，注入失败转待发送、取消均不提醒；图片/PDF（`/api/media` 保存成功，直接写入收件箱/图片剪贴板）仍触发提醒（`Runtime` 回调 → `SharedUi` 队列 → 托盘线程）：
   - **桌面浮层通知**：自绘 Win32 置顶小窗（`notify.rs::NoticeWindow`；`WS_POPUP` + `WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`，`WM_MOUSEACTIVATE → MA_NOACTIVATE` 不抢焦点、不占任务栏），430×104 逻辑像素（按 DPI 放大），显示在主显示器工作区右下角；左侧琥珀条、标题 `收到文本/语音/图片/文件`、摘要/文件名（≤36 字，超出 `…`）、右上角 `瞬语`；显示 5 秒（新通知更新文本并重新计时），点击浮层打开并置前主窗口；不依赖系统通知设置；
   - **Windows 系统通知**：复用托盘图标显示 `Shell_NotifyIconW(NIM_MODIFY, NIF_INFO)` 气泡（`NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME`；uID 运行时用 `Shell_NotifyIconGetRect` 在 1..=32 探测，实测 `tray-icon` 0.29 为 2，失败回退 1）；
   - **提示音**：`PlaySoundW` 异步播放 `%SystemRoot%\Media\Windows Notify System Generic.wav`（`SND_FILENAME|SND_ASYNC|SND_NODEFAULT`），缺失回退 `MessageBeep(MB_ICONASTERISK)`；
@@ -85,22 +85,22 @@ D:\Claude project\shunyu\pc-rust\dist\Shunyu.exe
 
 仓库公开，标准 runner 免费。push 到 `pc-rust` 构建相关路径（`src/**`、`models/**`、`Cargo.toml`、`Cargo.lock`、`build.rs`、`VERSION`）或 workflow 文件会触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`）：
 
-1. `cargo test --release`（**88 项**：规则 28 + 本地润色 `llm` 11 + 在线整理 `online` 10 + 收件箱 `inbox` 2 + 局域网发现 `discovery` 1 + 粘贴保护 `inject` 1 + 提醒 `notify` 2 + WAV/长语音分段 7 + HTTP 集成 18 + 自启/防火墙/单实例 8）；
+1. `cargo test --release`（**89 项**：规则 28 + 本地润色 `llm` 11 + 在线整理 `online` 10 + 收件箱 `inbox` 2 + 局域网发现 `discovery` 1 + 粘贴保护 `inject` 1 + 提醒 `notify` 2 + WAV/长语音分段 7 + HTTP 集成 19 + 自启/防火墙/单实例 8）；
 2. `cargo build --release`（thin LTO + strip；首次会从 GitHub Releases 下载 sherpa-onnx 官方静态库）；
-3. 读取 `VERSION`（如 `0.10.14-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION`、Windows 版本资源（`FileVersion`/`ProductVersion`）与图标资源（`assets/shunyu.ico`），产物命名 `Shunyu-<VERSION>.exe`；
-4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.10.14-native.exe`，保留 30 天）。
+3. 读取 `VERSION`（如 `0.10.15-native`）并把 exe 带上版本号：`build.rs` 注入程序 `VERSION`、Windows 版本资源（`FileVersion`/`ProductVersion`）与图标资源（`assets/shunyu.ico`），产物命名 `Shunyu-<VERSION>.exe`；
+4. 上传 artifact `Shunyu-windows-exe`（内含 `Shunyu-0.10.15-native.exe`，保留 30 天）。
 
 云构建成功后把产物下载到 `dist`（agent 每次自动执行）：
 
 ```powershell
 gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
-# 得到 pc-rust\dist\Shunyu-0.10.14-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
+# 得到 pc-rust\dist\Shunyu-0.10.15-native.exe；需要更新运行版本时停掉 Shunyu.exe 后复制为 dist\Shunyu.exe
 ```
 
 ### 版本号
 
-- 唯一来源：`pc-rust/VERSION`（当前 `0.10.14-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（下一次 `0.10.15-native`…）。
-- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.10.14-native`）。
+- 唯一来源：`pc-rust/VERSION`（当前 `0.10.15-native`）；每次推送 `pc-rust/**` 改动前把补丁号 +1（下一次 `0.10.16-native`…）。
+- `build.rs` 读取该文件：`SHUNYU_VERSION` 注入程序常量（界面、`/api/health` 的 `version`、日志/诊断），并生成 Windows 版本资源（文件属性里显示 `0.10.15-native`）。
 - 版本号字符串只影响展示与 `version` 字段值，不改变 HTTP 协议结构。
 
 ### 本地构建（仅在明确需要时）
@@ -110,7 +110,7 @@ gh run download <run-id> -n Shunyu-windows-exe -D pc-rust\dist
 ```powershell
 cd "D:\Claude project\shunyu\pc-rust"
 
-# 测试（88 项）
+# 测试（89 项）
 cargo test --release
 
 # 发布构建
@@ -121,7 +121,7 @@ Copy-Item .\target\release\Shunyu.exe .\dist\Shunyu.exe -Force
 cargo clean
 ```
 
-- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.10.14-native.exe` 均来自云构建 run `53173910031`：33,090,048 字节，SHA-256 `13b80dd5f67f757ca8d57a8123dadb299ab90cf8e9427a4fecdb9e01a45e9cdf`，exe 文件属性 FileVersion/ProductVersion = `0.10.14-native`、已嵌入应用图标（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
+- 当前产物：`dist\Shunyu.exe` 与带版本副本 `dist\Shunyu-0.10.15-native.exe` 均来自云构建 run `53177690271`：33,086,976 字节，SHA-256 `c0457805f0515bb8cf5c14752250e163f81acdc055f7b6865633d532d8445254`，exe 文件属性 FileVersion/ProductVersion = `0.10.15-native`、已嵌入应用图标（同一版本不同次云的字节可能不同；`target/`、`dist/` 已 gitignore，可随时重建）。
 - **发布后清理构建缓存**：`cargo clean`（本项目 debug + release + sherpa-onnx 预编译缓存曾占约 **9.5 GB**；清理只删 `target/`，不影响已复制到 `dist/` 的发布 exe，下次构建会自动重新下载/编译）。
 - 依赖：`eframe/egui 0.31`（glow，图标混排用 `egui::text::{LayoutJob, TextFormat}`）、`sherpa-onnx 2.0.4`、`axum 0.8 + tokio 1.55`、`tray-icon 0.29 + muda 0.22`、`global-hotkey 0.11`、`windows-sys 0.101`（含 `Win32_UI_Controls_Dialogs` 文件选择框、`Win32_System_JobObjects`、`Win32_Security_Credentials` 凭据管理器、`Win32_Graphics_Gdi` 自绘桌面浮层、`Win32_Media_Audio`/`Win32_System_Diagnostics_Debug` 提示音等）、`windows 0.101`（仅 `Win32_UI_Accessibility` + `Win32_System_Com`，UI Automation 密码框检测）、`mdns-sd 0.23`（禁默认 async，仅 `logging`）、`sha2 0.11`、`ureq 2.12`、`serde/serde_json/serde_yaml`、`fancy-regex`、`qrcode`、`image`、`zip`、`chrono`、`winreg`、`winit`(经 eframe) 等；构建依赖 `embed-resource 3`（版本资源 + 图标）。界面图标使用系统自带 `C:\Windows\Fonts\segmdl2.ttf`（Segoe MDL2 Assets，无需额外依赖）。
 
@@ -131,7 +131,7 @@ cargo clean
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | `ok/version("0.10.14-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds(60)/long_max_seconds(300)/default_mode/dry_run/features(["text","media","long_audio","edit_preview","llm_local","online_api","mdns"])/llm/enabled…/online/enabled…/text_max_chars(10000)/media_max_bytes(20971520)/audio_max_bytes(12582912)/templates[{id,name,engine}]`；`llm` = `{enabled, model, state(not_imported\|missing\|corrupt\|ready\|runtime_missing\|running\|failed\|verifying\|loading), model_ready, loaded, runtime, last_ms, last_error}`（`missing`=有校验记录但模型文件缺失，`corrupt`=文件大小或校验记录不匹配）；`online` = `{enabled, provider(deepseek\|custom), model, state(disabled\|missing_key\|daily_limit\|ready), daily_limit, today:{calls,prompt_tokens,completion_tokens,cache_hit_tokens,cost_yuan}, last:null\|{status,reason,model,ms,at}}`（不含 Key 与 base_url） |
+| GET | `/api/health` | `ok/version("0.10.15-native")/model/model_load_ms/model_warmup_ms/model_ready/model_error/paused/pc_name/max_seconds(60)/long_max_seconds(300)/default_mode/dry_run/features(["text","media","long_audio","edit_preview","llm_local","online_api","mdns"])/llm/enabled…/online/enabled…/text_max_chars(10000)/media_max_bytes(20971520)/audio_max_bytes(12582912)/templates[{id,name,engine}]`；`llm` = `{enabled, model, state(not_imported\|missing\|corrupt\|ready\|runtime_missing\|running\|failed\|verifying\|loading), model_ready, loaded, runtime, last_ms, last_error}`（`missing`=有校验记录但模型文件缺失，`corrupt`=文件大小或校验记录不匹配）；`online` = `{enabled, provider(deepseek\|custom), model, state(disabled\|missing_key\|daily_limit\|ready), daily_limit, today:{calls,prompt_tokens,completion_tokens,cache_hit_tokens,cost_yuan}, last:null\|{status,reason,model,ms,at}}`（不含 Key 与 base_url） |
 | POST | `/api/utterance?mode=light\|raw&auto_send=0\|1&template=<id>` | 请求体 = `audio/wav`（≤300 秒、≤12 MB）；>60 秒自动按静音切段逐段识别并合并成一条成稿（整条只记一条历史）；返回 `id/raw_text/text/mode/auto_send/sent/segments/timings/changes/online/llm`（使用模板时带 `template`；直发失败带 `message` 诊断与精简 `inject`）；`timings` 含 `audio_ms/asr_ms/clean_ms/online_ms/llm_ms/total_ms/segments` |
 | POST | `/api/text?mode=raw\|light&auto_send=0\|1&template=<id>` | 请求体 = JSON `{"text":"…"}`（上限 10000 字）；`raw`（默认）仅裁剪首尾空白原样发送、`light` 走规则整理（并按配置依次尝试在线/本地润色）；返回结构同上，`id` 前缀 `t_`；文本记录进历史。错误：`422 invalid_json/empty_text`、`413 text_too_large`、`503 paused`、`409 busy`；不走语音模型 |
 | POST | `/api/media?paste=0\|1` | 请求体 = 原始文件字节；`Content-Type` 仅 `image/png` / `application/pdf`（≤20 MB）；`X-File-Name`（percent-encoded UTF-8）可选；保存到 `%APPDATA%\shunyu\inbox\`（清洗文件名、重名 `-1` 编号）；`paste=1`（默认）且为 PNG 时写入剪贴板 `CF_DIB`（不恢复旧剪贴板）。返回 `ok/id(m_...)/kind/name/path/size/pasted`。错误：`415 unsupported_media_type`、`422 invalid_media`、`413 media_too_large`、`500 save_failed`、`503 paused` |
@@ -161,7 +161,7 @@ cargo clean
 ```
 pc-rust/
 ├─ Cargo.toml / Cargo.lock
-├─ VERSION                  PC 版本号唯一来源（0.10.14-native；下一次改动 0.10.15-native）
+├─ VERSION                  PC 版本号唯一来源（0.10.15-native；下一次改动 0.10.16-native）
 ├─ build.rs                 读取 VERSION：注入 SHUNYU_VERSION + 生成 Windows 版本资源与图标资源（assets/shunyu.ico）
 ├─ assets/shunyu.ico        多尺寸应用图标（16–256，来自 design/assets/app-icon.png）
 ├─ README.md
@@ -207,9 +207,9 @@ pc-rust/
 - 粘贴保护（0.10.0）：.NET WinForms `UseSystemPasswordChar` 密码框实测无法被 `EM_GETPASSWORDCHAR` 或 UI Automation 识别（列为已知限制）；敏感程序名单为固定列表（可继续补充）；UIA 首次调用可能增加约 50–200 ms 延迟；管理员窗口/敏感程序/无焦点保护由单元测试验证（未 live 模拟）。
 - 收件箱与记录（0.10.0）：索引保留最近 200 条，文件不自动删除；`清空收件箱` 删除 `inbox\` 目录下全部文件；`打开` 使用系统默认程序；手机端 0.10.0 未新增收件箱页面（`GET/DELETE /api/inbox` 供后续使用）。
 - 单条删除（0.10.8）：记录行 `删除` 不弹确认、无撤销；媒体单条删除会同时删除 `inbox\` 下对应文件（不可恢复；`InboxStore::remove` 仅允许纯文件名，防路径穿越）；PC 与 iOS 记录互相独立，删除不同步（iOS 0.10.2 仅删手机本地历史）；`DELETE /api/inbox?id=` 与旧 `DELETE /api/inbox` 清空语义并存（空 `id` 返回 422，不会误清空）。
-- 接收提醒（0.10.9–0.10.12）：Windows 托盘气泡（`Shell_NotifyIcon` `NIF_INFO`）在本机环境/关闭系统通知或专注助手时可能不弹出（本机实测不弹，`Shell_NotifyIconW` 返回成功；独立 C# 同 API 复现同样不弹），桌面浮层为可见提醒兜底；气泡点击不打开主窗口（托盘图标可打开），浮层点击可打开主窗口；浮层仅显示在主显示器工作区右下角，覆盖 5 秒（新通知续期），不写入 Windows 通知中心；提示音固定播放系统 `Windows Notify System Generic.wav`（不受系统“通知声音”单独开关控制，受系统音量/静音影响）；气泡 uID 依赖 `tray-icon 0.29` 内部计数动态探测（实测 uID=2，升级需复测）；预览流程只在识别成功到达时提醒一次，`/api/commit` 不重复提醒；窗口隐藏到托盘时无应用内 toast 与任务栏闪烁（浮层/气泡/提示音仍生效）；自动启动后在未点击/输入前本环境首次截屏可能白屏、点击后正常（0.10.8 对照同样复现，未修改，若用户端复现再排查）。
+- 接收提醒（0.10.9–0.10.12）：Windows 托盘气泡（`Shell_NotifyIcon` `NIF_INFO`）在本机环境/关闭系统通知或专注助手时可能不弹出（本机实测不弹，`Shell_NotifyIconW` 返回成功；独立 C# 同 API 复现同样不弹），桌面浮层为可见提醒兜底；气泡点击不打开主窗口（托盘图标可打开），浮层点击可打开主窗口；浮层仅显示在主显示器工作区右下角，覆盖 5 秒（新通知续期），不写入 Windows 通知中心；提示音固定播放系统 `Windows Notify System Generic.wav`（不受系统“通知声音”单独开关控制，受系统音量/静音影响）；气泡 uID 依赖 `tray-icon 0.29` 内部计数动态探测（实测 uID=2，升级需复测）；0.10.15 起预览确认（`auto_send=false`）识别完成不提醒，点击发送且真正注入成功后按原来源（语音/文本）提醒一次；直发仅注入成功时提醒；注入失败/取消/待发送不提醒；此前版本（≤0.10.14）在识别完成到达时即提醒，`/api/commit` 不重复提醒；窗口隐藏到托盘时无应用内 toast 与任务栏闪烁（浮层/气泡/提示音仍生效）；自动启动后在未点击/输入前本环境首次截屏可能白屏、点击后正常（0.10.8 对照同样复现，未修改，若用户端复现再排查）。
 - 防火墙阻止规则（0.10.13；窗口隐藏与提权方式改进 0.10.14）：检测依赖解析本地化的 `netsh` 文本输出，支持中文（GBK）与英文 Windows；其它语言系统可能检测不到阻止规则（端口允许规则检测不受影响）。检测在后台执行（全量入站规则扫描本机约 1.1 秒），启动后约 2 秒内更新状态；每次进入配对页会重新检查（设置页显示启动时或最近一次检查结果）。Windows 在替换 exe 或新网络配置下仍可能再次弹「Windows 安全中心警报」（程序级阻止规则随即可能重新生成）——若点了取消/关闭，程序会检测到并可用「修复防火墙规则…」一键清理；`Shunyu PC` 新规则与旧 `Shunyu PC M0 (TCP 17890)` 可并存。只清理当前 exe 路径对应的入站 Block 规则（不清理已删除旧版本的规则，如 `shunyu-0.10.8-native.exe`）。0.10.14 起子进程全部使用 `CREATE_NO_WINDOW` 或 `wscript` 隐藏运行（窗口监测 0 个新可见窗口）；提权流程依赖系统 `wscript.exe`/VBS 未被禁用（被禁用时会退回失败提示），并在 `%TEMP%` 写入 `shunyu_fw_add_rs.ps1`、`shunyu_fw_add_rs.vbs`、`shunyu_fw_launch_rs.ps1`（含本机 exe 路径，不含 Token）。
-- 接收提醒开关（0.10.12）：`config.json` 新增 `notify_balloon` / `notify_popup` / `notify_sound` / `notify_flash` / `notify_toast`（默认 `true`）；旧配置缺字段按 `true` 处理；通知类开关仅在 PC 端（iOS 0.10.5 只有触觉/音效反馈开关）。
+- 接收提醒开关（0.10.12）：`config.json` 新增 `notify_balloon` / `notify_popup` / `notify_sound` / `notify_flash` / `notify_toast`（默认 `true`）；旧配置缺字段按 `true` 处理；通知类开关仅在 PC 端（iOS 0.10.5 只有触觉/音效反馈开关）。0.10.15：提醒事件仅在真正发送成功后触发（预览确认松手不提醒，点击发送并注入成功后按原来源提醒；直发仅注入成功才提醒；注入失败/取消不提醒）。
 - mDNS（0.10.0）：VPN/虚拟网卡环境可能广播多个地址，由 iOS 端逐个候选验证（每候选 1.5 s 超时）；配置/端口/电脑名修改需重启后生效（mDNS 随 HTTP 服务启动注册）；mDNS 失败只记日志不影响其他功能；`_shunyu._tcp` 的服务名/主机名规则见 `discovery.rs`。
 - UI 打磨（0.10.1 批次，PC 0.10.2→0.10.7）：界面图标依赖系统 `segmdl2.ttf`（Windows 10/11 自带；缺失时按钮文字仍在、图标为空白）；记录筛选为文本/文件名子串匹配，无日期分组；无键盘快捷键（切页/保存）与即改即存；toast 无进出动画/类型色，窗口隐藏时后台操作反馈不可见；关闭到托盘无托盘气泡；词典无搜索/脏标记（切页保留、退出丢失）；主按钮/选中态仍跟随系统强调色（未固定品牌琥珀）；防火墙提示可能在新 exe 首次监听时由 Windows 弹出（系统行为）；设置页控件、文件选择框、浏览器下载页、记录页打开/复制/筛选、确认框与托盘菜单通过键盘/鼠标脚本截图验证关键路径，仍建议人工点一次确认。
 - 设置页「智能润色」的按钮点击（文件选择框、浏览器打开下载页）、「在线整理」的开关/下拉/输入/`清除 Key`、记录页的 `打开`/`打开收件箱文件夹`/清空确认弹窗与托盘菜单未在自动化中模拟真实鼠标点击，建议人工点一次确认；模型导入/校验/扫描/完整性、Key 凭据读写/脱敏/回退/限额、`/api/inbox`、粘贴保护（WinForms 普通框 + WPF PasswordBox）由单元测试与 live 脚本验证。

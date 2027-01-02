@@ -6,8 +6,8 @@
 
 ![platform](https://img.shields.io/badge/Windows%2010%2F11%20%C2%B7%20iOS%2017%2B-0f1512?style=flat-square)
 ![local-first](https://img.shields.io/badge/Local--first-ff9b3d?style=flat-square)
-![windows-client](https://img.shields.io/badge/Windows%20client-0.10.14--native-1d2922?style=flat-square)
-![ios-app](https://img.shields.io/badge/iOS%20app-0.10.5%20build%2013-1d2922?style=flat-square)
+![windows-client](https://img.shields.io/badge/Windows%20client-0.10.15--native-1d2922?style=flat-square)
+![ios-app](https://img.shields.io/badge/iOS%20app-0.10.6%20build%2014-1d2922?style=flat-square)
 
 <img src="design/screenshots/00-overview.png" width="720" alt="瞬语界面设计总览：待机、按住说话、预览确认、已发送与设置">
 
@@ -42,15 +42,15 @@
 - 系统托盘常驻；`Ctrl+Alt+Space` 暂停/恢复，`Ctrl+Alt+R` 重贴最近一条。
 - 记录页合并展示语音、文本、图片与 PDF：类型筛选、搜索、分页、单条删除、清空历史/收件箱。
 - **粘贴保护**：前台是密码框、敏感程序、管理员窗口或无焦点时，不写剪贴板、不发按键，文本照常保留在历史/待发送。
-- **接收提醒**：手机发来的文字、语音、图片或文件到达时，可独立开关「Windows 系统通知」「桌面浮层通知」「提示音」「任务栏闪烁」「应用内提示」——默认全部开启。
+- **接收提醒**：手机发来的语音或文字在真正发送成功后、图片或文件到达时提醒（预览确认松手不提醒，注入失败或取消不提醒），可独立开关「Windows 系统通知」「桌面浮层通知」「提示音」「任务栏闪烁」「应用内提示」——默认全部开启。
 - **防火墙自检与修复**：启动和进入「配对新设备」时同时检查端口放行规则与程序级阻止规则；检测到阻止规则会给出提示，可一键清理并重建端口规则，避免“服务正常但手机连不上”；所有检查与修复都在后台静默执行，不弹命令行窗口。
 
 ### iPhone App
 - 复古对讲机风格主界面：喇叭格栅、黄铜铭牌、TX 指示灯、PTT 大键；适配小屏与键盘弹出。
-- 发送页：文本、相册、系统文档扫描、Vision OCR；网络断开时进入离线队列，连上电脑自动补发。
+- 发送页：原生 iOS 表单样式（文本、相册、系统文档扫描、Vision OCR、粘贴与发送）；网络断开时进入离线队列，连上电脑自动补发。
 - 触觉反馈、合成提示音（松手 / 识别完成 / 发送成功 / 失败 / 取消）与成功动效均可感知；音效可在设置里关闭。
-- 记录页支持点按复制、单条删除与长按菜单；保留最近 20 条。
-- 设置页采用原生 iOS 分组表单样式（白底/浅灰卡片，自动适配系统暗色模式），与主界面的复古风格分开。
+- 记录页为原生列表：点按复制、右侧删除按钮、左滑删除与长按菜单；保留最近 20 条。
+- 设置、记录、发送与重新扫码配对均采用原生 iOS 样式（浅色/暗色随系统）；只有主界面保留复古对讲机风格（首次配对页同主页皮肤）。
 - 连接异常快速反馈：上传前先探活，旧地址不可达时通过局域网 mDNS 找回已配对电脑并自动切换；连不上时约 2.5 秒内提示并可点击重试。
 
 ## 工作原理
@@ -112,10 +112,10 @@ cargo build --release
 
 | 组件 | 技术栈 | 版本 | 分发方式 |
 |---|---|---|---|
-| Windows 客户端 | Rust · egui（glow）· 单文件 exe | `0.10.14-native` | GitHub Actions artifact `Shunyu-windows-exe` |
-| iOS App | SwiftUI · iOS 17+（含 `ShunyuShare` 分享扩展） | `0.10.5`（build 13） | GitHub Actions artifact `Shunyu-unsigned-ipa`（需自行签名） |
+| Windows 客户端 | Rust · egui（glow）· 单文件 exe | `0.10.15-native` | GitHub Actions artifact `Shunyu-windows-exe` |
+| iOS App | SwiftUI · iOS 17+（含 `ShunyuShare` 分享扩展） | `0.10.6`（build 14） | GitHub Actions artifact `Shunyu-unsigned-ipa`（需自行签名） |
 
-- 协议兼容 iOS 0.5–0.10.5 与 PC 0.5–0.10.14；旧 Python 客户端保留在 `pc/`，可作回退参考。
+- 协议兼容 iOS 0.5–0.10.6 与 PC 0.5–0.10.15；旧 Python 客户端保留在 `pc/`，可作回退参考。
 - 当前为自用体验版，不上架 App Store；下一阶段为 `1.0.0` 冻结发布（只修 bug、验收、GitHub Release 附 exe 与 IPA、CHANGELOG）。
 
 ## 仓库结构
@@ -134,18 +134,18 @@ docs/         产品规划、1.0 路线、各版本验证记录与交接文档
 
 ## 构建
 
-- **Windows 客户端**：推送 `pc-rust/**` 自动触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`），运行 `cargo test --release`（88 项）与 release 构建，产物 `Shunyu-<VERSION>.exe`，版本唯一来源为 `pc-rust/VERSION`。本地构建需要 Rust stable + MSVC 工具链。
+- **Windows 客户端**：推送 `pc-rust/**` 自动触发 `.github/workflows/pc-rust-build.yml`（`windows-latest`），运行 `cargo test --release`（89 项）与 release 构建，产物 `Shunyu-<VERSION>.exe`，版本唯一来源为 `pc-rust/VERSION`。本地构建需要 Rust stable + MSVC 工具链。
 - **iOS App**：推送 `ios/Shunyu/` 下的源码与工程文件（`Shunyu/`、`Shared/`、`ShunyuShare/`、`project.yml`）自动触发 `.github/workflows/ios-m1-build.yml`（macOS runner，XcodeGen + `xcodebuild`），产物 `Shunyu-unsigned.ipa`，无需 Mac 即可构建；改 `ios/Shunyu/README.md` 等文档不会触发构建。
 
 ## 路线与已知限制
 
-- **已完成**：0.5.0 文字投送 → 0.5.1 分享扩展 → 0.6.0 图片/扫描/OCR → 0.7.0 长语音与可编辑预览 → 0.7.1 录音动效 → 0.8.0 本地小模型润色 → 0.9.0 在线 API 整理 → 0.10.0 连接可靠与粘贴保护 → 0.10.1–0.10.12 界面打磨、单条删除、接收提醒与音效反馈；iOS 0.10.4 设置页改为原生系统分组表单（浅色/暗色随系统）；iOS 0.10.5 连接异常快速反馈与自动重连（上传前探活 + mDNS 重发现 + 重试，连不上时约 2.5 秒即提示，不再等 120 秒）；PC 0.10.13 防火墙阻止规则检测与一键修复（启动/配对页提示阻止规则，修复时清理并重建端口允许规则）；PC 0.10.14 隐藏防火墙检测/修复子进程窗口（不再闪 cmd/终端黑窗）。
+- **已完成**：0.5.0 文字投送 → 0.5.1 分享扩展 → 0.6.0 图片/扫描/OCR → 0.7.0 长语音与可编辑预览 → 0.7.1 录音动效 → 0.8.0 本地小模型润色 → 0.9.0 在线 API 整理 → 0.10.0 连接可靠与粘贴保护 → 0.10.1–0.10.12 界面打磨、单条删除、接收提醒与音效反馈；iOS 0.10.4 设置页改为原生系统分组表单（浅色/暗色随系统）；iOS 0.10.5 连接异常快速反馈与自动重连（上传前探活 + mDNS 重发现 + 重试，连不上时约 2.5 秒即提示，不再等 120 秒）；PC 0.10.13 防火墙阻止规则检测与一键修复（启动/配对页提示阻止规则，修复时清理并重建端口允许规则）；PC 0.10.14 隐藏防火墙检测/修复子进程窗口（不再闪 cmd/终端黑窗）；PC 0.10.15 接收提醒仅在真正发送成功后触发（预览确认松手只暂存不提醒，点击发送并注入成功后才按来源提醒）；iOS 0.10.6 非主页统一原生 UI（设置/记录/发送/重新扫码配对）并精简主页重复文案（空闲显示卡、显示屏说明与底部提示）。
 - **下一步**：`1.0.0` 冻结发布，详见 [1.0 迭代规划](docs/1.0-规划.md)。
 - **已知限制（摘要）**：
   - 体验版，不上架 App Store；iOS 需自备签名，免费签名 7 天有效。
   - 不做公网穿透/中继/端口映射、账号/云同步/遥测与通用大文件互传；手机与电脑需同一局域网。
   - Windows 端依赖 OpenGL（egui glow）；Windows 系统通知可能被系统通知设置或专注助手隐藏，此时以桌面浮层提醒为准。
-  - Windows 防火墙在替换 exe 或网络变化后可能再次弹出安全中心警报，误点取消/关闭会生成程序级阻止规则；PC 0.10.14 会检测并提示，可一键修复（检测仅支持中文/英文 Windows；检查与修复后台静默，不弹命令行窗口）。
+  - Windows 防火墙在替换 exe 或网络变化后可能再次弹出安全中心警报，误点取消/关闭会生成程序级阻止规则；PC 0.10.15 会检测并提示，可一键修复（检测仅支持中文/英文 Windows；检查与修复后台静默，不弹命令行窗口）。
   - `.NET WinForms UseSystemPasswordChar` 密码框无法识别，粘贴保护对这类控件不生效。
   - iOS 与 Windows 历史记录互相独立，删除不同步。
   - 完整列表见 [0.10.1 打磨记录 · 已知限制](docs/0.10.1-打磨记录.md) 与各目录 README。
